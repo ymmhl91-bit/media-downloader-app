@@ -63,7 +63,7 @@ public class MainActivity extends Activity {
     private EditText input;
     private TextView status;
     private GridLayout grid;
-    private Button btn, btnProxy;
+    private Button btn;
     private SharedPreferences prefs;
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -134,33 +134,19 @@ public class MainActivity extends Activity {
         btn.setOnClickListener(v -> start());
         bar.addView(btn);
 
-        btnProxy = new Button(this);
-        btnProxy.setText("⚙️ 代理");
-        btnProxy.setTextSize(13);
-        btnProxy.setTextColor(0xFF9AA3B2);
-        btnProxy.setAllCaps(false);
-        GradientDrawable pbg = new GradientDrawable();
-        pbg.setColor(0x00000000);
-        pbg.setCornerRadius(dp(12));
-        pbg.setStroke(dp(1), 0xFF374151);
-        btnProxy.setBackground(pbg);
-        btnProxy.setPadding(dp(14), 0, dp(14), 0);
-        btnProxy.setOnClickListener(v -> showProxyDialog());
-        bar.addView(btnProxy);
-
-        Button btnAbout = new Button(this);
-        btnAbout.setText("ℹ️ 关于");
-        btnAbout.setTextSize(13);
-        btnAbout.setTextColor(0xFF9AA3B2);
-        btnAbout.setAllCaps(false);
-        GradientDrawable abg = new GradientDrawable();
-        abg.setColor(0x00000000);
-        abg.setCornerRadius(dp(12));
-        abg.setStroke(dp(1), 0xFF374151);
-        btnAbout.setBackground(abg);
-        btnAbout.setPadding(dp(14), 0, dp(14), 0);
-        btnAbout.setOnClickListener(v -> showAboutDialog());
-        bar.addView(btnAbout);
+        Button btnSettings = new Button(this);
+        btnSettings.setText("⚙️ 设置");
+        btnSettings.setTextSize(13);
+        btnSettings.setTextColor(0xFF9AA3B2);
+        btnSettings.setAllCaps(false);
+        GradientDrawable sbg = new GradientDrawable();
+        sbg.setColor(0x00000000);
+        sbg.setCornerRadius(dp(12));
+        sbg.setStroke(dp(1), 0xFF374151);
+        btnSettings.setBackground(sbg);
+        btnSettings.setPadding(dp(14), 0, dp(14), 0);
+        btnSettings.setOnClickListener(v -> startActivity(new android.content.Intent(this, SettingsActivity.class)));
+        bar.addView(btnSettings);
         root.addView(bar);
 
         TextView hint = new TextView(this);
@@ -187,90 +173,6 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         prefs = getSharedPreferences("media_dl", MODE_PRIVATE);
-        maybeShowAbout();
-    }
-
-    private void maybeShowAbout() {
-        int shown = prefs.getInt("about_shown", 0);
-        if (shown < 5) {
-            prefs.edit().putInt("about_shown", shown + 1).apply();
-            ui.postDelayed(this::showAboutDialog, 800);
-        }
-    }
-
-    private void showAboutDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(20);
-        box.setPadding(p, dp(12), p, dp(4));
-        TextView name = new TextView(this);
-        name.setText("📥 媒体批量下载");
-        name.setTextSize(17);
-        name.setTypeface(name.getTypeface(), 1);
-        name.setTextColor(0xFFE5E7EB);
-        box.addView(name);
-        TextView made = new TextView(this);
-        made.setText("本应用由 Zaienscookie 开发");
-        made.setTextSize(14);
-        made.setTextColor(0xFF8B94A7);
-        made.setPadding(0, dp(8), 0, dp(4));
-        box.addView(made);
-        TextView desc = new TextView(this);
-        desc.setText("开源项目，支持 Twitter/X · Bluesky · YouTube · 图片/GIF 批量下载。\n\n如果你发现 Bug、想要新功能或有任何建议，欢迎到 GitHub 提交 Issues 反馈，感谢你的支持！");
-        desc.setTextSize(13);
-        desc.setTextColor(0xFFC7CEDB);
-        desc.setLineSpacing(dp(2), 1.15f);
-        box.addView(desc);
-        TextView link = new TextView(this);
-        link.setText("🌐 https://github.com/Zaienscookie/media-downloader-app");
-        link.setTextSize(13);
-        link.setTextColor(0xFF3B82F6);
-        link.setPadding(0, dp(10), 0, dp(4));
-        link.setClickable(true);
-        link.setOnClickListener(v -> openRepo());
-        box.addView(link);
-        new AlertDialog.Builder(this)
-            .setTitle("关于")
-            .setView(box)
-            .setPositiveButton("知道了", null)
-            .setNegativeButton("去 GitHub", (d, w) -> openRepo())
-            .show();
-    }
-
-    private void openRepo() {
-        try {
-            startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,
-                Uri.parse("https://github.com/Zaienscookie/media-downloader-app")));
-        } catch (Exception e) {
-            Toast.makeText(this, "无法打开浏览器", Toast.LENGTH_SHORT).show();
-        }
-    }
-
-    private void showProxyDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(20);
-        box.setPadding(p, dp(10), p, 0);
-        final EditText pe = new EditText(this);
-        String cur = prefs.getString("proxy_url", "");
-        pe.setHint("如 http://127.0.0.1:7890  或 socks5://127.0.0.1:7891");
-        pe.setText(cur);
-        box.addView(pe);
-        TextView tip = new TextView(this);
-        tip.setText("支持格式：\nhttp://地址:端口（clash 等）\nsocks4:// 或 socks5://（支持 SOCKS 的代理）\n留空 = 自动（读手机系统代理，VPN/TUN 模式无需配置）");
-        tip.setTextSize(12);
-        tip.setTextColor(0xFF8B94A7);
-        box.addView(tip);
-        new AlertDialog.Builder(this)
-            .setTitle("网络代理设置")
-            .setView(box)
-            .setPositiveButton("保存", (d, w) -> {
-                String v = pe.getText().toString().trim();
-                prefs.edit().putString("proxy_url", v).apply();
-                Toast.makeText(this, v.isEmpty() ? "已设为自动" : "代理已保存: " + v, Toast.LENGTH_SHORT).show();
-            })
-            .setNegativeButton("取消", null)
-            .show();
     }
 
     private int dp(int v) { return (int)(v * getResources().getDisplayMetrics().density); }
