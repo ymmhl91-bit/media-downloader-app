@@ -75,6 +75,11 @@ public class MainActivity extends Activity {
     private String lastAutoClip = "";
     private boolean parsing = false;
     private ClipboardManager cm;
+    private FrameLayout pageContainer;
+    private View downloadPage, downloadedView, settingsView;
+    private Button tabDownload, tabDownloaded, tabSettings;
+    private SettingsPage settingsPage;
+    private DownloadedPage downloadedPage;
 
     private static class MediaItem {
         String url, type, thumb, title;
@@ -84,11 +89,22 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("media_dl", MODE_PRIVATE);
+        cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setBackgroundColor(0xFF0B0F17);
+
+        pageContainer = new FrameLayout(this);
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        screen.addView(pageContainer, pcLp);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xFF0B0F17);
         int p = dp(16);
-        root.setPadding(p, dp(20), p, p);
+        root.setPadding(p, dp(20), p, dp(8));
 
         TextView title = new TextView(this);
         title.setTextSize(26);
@@ -157,23 +173,6 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         dlp.setMargins(dp(8), 0, 0, 0);
         bar.addView(btnDownload, dlp);
-
-        Button btnSettings = new Button(this);
-        btnSettings.setText("⚙️ 设置");
-        btnSettings.setTextSize(13);
-        btnSettings.setTextColor(0xFF9AA3B2);
-        btnSettings.setAllCaps(false);
-        GradientDrawable sbg = new GradientDrawable();
-        sbg.setColor(0x00000000);
-        sbg.setCornerRadius(dp(12));
-        sbg.setStroke(dp(1), 0xFF374151);
-        btnSettings.setBackground(sbg);
-        btnSettings.setPadding(dp(12), 0, dp(12), 0);
-        btnSettings.setOnClickListener(v -> startActivity(new android.content.Intent(this, SettingsActivity.class)));
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        slp.setMargins(dp(8), 0, 0, 0);
-        bar.addView(btnSettings, slp);
         root.addView(bar);
 
         TextView hint = new TextView(this);
@@ -196,11 +195,83 @@ public class MainActivity extends Activity {
         grid.setUseDefaultMargins(true);
         grid.setPadding(0, dp(2), 0, dp(6));
         sc.addView(grid);
-        root.addView(sc);
+        root.addView(sc, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        setContentView(root);
-        prefs = getSharedPreferences("media_dl", MODE_PRIVATE);
-        cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        downloadPage = root;
+        pageContainer.addView(downloadPage);
+
+        downloadedPage = new DownloadedPage(this);
+        downloadedView = downloadedPage.build();
+        pageContainer.addView(downloadedView);
+
+        settingsPage = new SettingsPage(this);
+        settingsView = settingsPage.build();
+        pageContainer.addView(settingsView);
+
+        screen.addView(buildBottomBar());
+        setContentView(screen);
+        switchTab(0);
+    }
+
+    private LinearLayout buildBottomBar() {
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setBackgroundColor(0xFF111722);
+        nav.setPadding(dp(8), dp(6), dp(8), dp(6));
+        nav.setElevation(dp(8));
+
+        tabDownload = makeTab("⬇️\n下载", v -> switchTab(0));
+        tabDownloaded = makeTab("📁\n已下载", v -> switchTab(1));
+        tabSettings = makeTab("⚙️\n设置", v -> switchTab(2));
+        nav.addView(tabDownload);
+        nav.addView(tabDownloaded);
+        nav.addView(tabSettings);
+        return nav;
+    }
+
+    private Button makeTab(String label, View.OnClickListener listener) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(12);
+        b.setAllCaps(false);
+        b.setPadding(0, dp(4), 0, dp(4));
+        b.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void switchTab(int index) {
+        if (downloadPage != null) downloadPage.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
+        if (downloadedView != null) {
+            downloadedView.setVisibility(index == 1 ? View.VISIBLE : View.GONE);
+            if (index == 1) downloadedPage.refresh();
+        }
+        if (settingsView != null) {
+            settingsView.setVisibility(index == 2 ? View.VISIBLE : View.GONE);
+            if (index == 2) settingsPage.refresh();
+        }
+        styleTab(tabDownload, index == 0);
+        styleTab(tabDownloaded, index == 1);
+        styleTab(tabSettings, index == 2);
+    }
+
+    private void styleTab(Button b, boolean active) {
+        if (b == null) return;
+        b.setTextColor(active ? 0xFF60A5FA : 0xFF8B94A7);
+        b.setTypeface(b.getTypeface(), active ? 1 : 0);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(active ? 0xFF1E293B : 0x00000000);
+        bg.setCornerRadius(dp(10));
+        b.setBackground(bg);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (settingsPage != null) settingsPage.handleActivityResult(requestCode, resultCode, data);
     }
 
     private final ClipboardManager.OnPrimaryClipChangedListener clipListener = new ClipboardManager.OnPrimaryClipChangedListener() {
@@ -218,7 +289,12 @@ public class MainActivity extends Activity {
         if (cm != null) {
             try { cm.addPrimaryClipChangedListener(clipListener); } catch (Exception ignored) { }
         }
-        checkClipboardAndParse();
+        if (prefs != null && prefs.getBoolean("auto_clipboard", false)) {
+            checkClipboardAndParse();
+        }
+        if (downloadedView != null && downloadedView.getVisibility() == View.VISIBLE) {
+            downloadedPage.refresh();
+        }
     }
 
     @Override

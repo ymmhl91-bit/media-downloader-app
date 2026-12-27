@@ -3,6 +3,11 @@ name: Build APK
 on:
   push:
   workflow_dispatch:
+    inputs:
+      changelog:
+        description: "更新日志"
+        required: false
+        type: string
 
 jobs:
   build:
