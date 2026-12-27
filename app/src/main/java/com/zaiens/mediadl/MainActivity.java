@@ -422,14 +422,15 @@ public class MainActivity extends Activity {
             loadThumb(it, iv);
         } else {
             TextView empty = new TextView(this);
-            empty.setText(it.type.equals("video") ? "🎬" : "🖼️");
-            empty.setTextSize(30);
+            empty.setText(it.type.equals("video") ? "🎬 视频" : it.type.equals("gif") ? "动图加载中…" : "🖼️ 图片");
+            empty.setTextSize(13);
             empty.setGravity(Gravity.CENTER);
+            empty.setTextColor(0xFF8B94A7);
             empty.setLayoutParams(new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, dp(110)));
             thumb.addView(empty);
         }
         TextView badge = new TextView(this);
-        badge.setText(it.type.equals("video") ? "🎬 视频" : "🖼️ 图片");
+        badge.setText(it.type.equals("video") ? "🎬 视频" : it.type.equals("gif") ? "✨ 动图" : "🖼️ 图片");
         badge.setTextSize(10);
         badge.setTypeface(badge.getTypeface(), 1);
         badge.setTextColor(it.type.equals("video") ? 0xFFFFB74D : 0xFF7EC7FF);
@@ -492,6 +493,7 @@ public class MainActivity extends Activity {
         int i = base.lastIndexOf('/');
         String fn = i >= 0 ? base.substring(i + 1) : "media";
         if (it.url.contains("playlist.m3u8")) fn += ".ts";
+        else if (it.type.equals("gif") && base.endsWith(".mp4")) { /* 已是 mp4 */ }
         else if (!fn.contains(".")) fn += (it.type.equals("video") ? ".mp4" : ".jpg");
         return System.currentTimeMillis() % 10000 + "_" + fn;
     }
@@ -502,10 +504,31 @@ public class MainActivity extends Activity {
             java.util.regex.Matcher m = java.util.regex.Pattern
                 .compile("(?:twitter\\.com|x\\.com)/([^/]+)/status/(\\d+)").matcher(url);
             if (m.find()) {
-                String api = "https://api.fxtwitter.com/" + m.group(1) + "/status/" + m.group(2);
-                JSONObject d = new JSONObject(new String(httpGetBytes(api), "UTF-8"));
-                JSONObject t = d.optJSONObject("tweet");
-                if (t != null) {
+                String user = m.group(1), statusId = m.group(2);
+                String[][] apis = {
+                    {"https://api.fxtwitter.com/" + user + "/status/" + statusId, "fxtwitter"},
+                    {"https://api.fxtwitter.com/i/status/" + statusId, "fxtwitter-i"},
+                    {"https://api.vxtwitter.com/" + user + "/status/" + statusId, "vxtwitter"}
+                };
+                Exception lastErr = null;
+                JSONObject t = null;
+                for (String[] api : apis) {
+                    for (int attempt = 0; attempt < 2 && t == null; attempt++) {
+                        try {
+                            JSONObject d = new JSONObject(new String(httpGetBytes(api[0]), "UTF-8"));
+                            t = d.optJSONObject("tweet");
+                            if (t != null) break;
+                        } catch (Exception e) {
+                            lastErr = e;
+                        }
+                    }
+                    if (t != null) break;
+                }
+                if (t == null) {
+                    throw new Exception("解析接口连接失败（请确认代理已开启或切换代理）"
+                        + (lastErr != null ? ": " + lastErr.getMessage() : ""));
+                }
+                {
                     String title = t.optString("text", "");
                     JSONObject media = t.optJSONObject("media");
                     if (media != null) addMedia(out, media.optJSONArray("all"), title);
@@ -556,7 +579,7 @@ public class MainActivity extends Activity {
                 }
             }
         } else if (url.matches(".*\\.(gif|jpe?g|png|webp)(\\?.*)?$")) {
-            out.add(new MediaItem(url, "image", url, url));
+            out.add(new MediaItem(url, url.split("\\?")[0].endsWith(".gif") ? "gif" : "image", url, url));
         }
         return out;
     }
@@ -569,14 +592,17 @@ public class MainActivity extends Activity {
             if (u.isEmpty()) u = m.optString("media_url_https", "");
             if (u.isEmpty()) continue;
             u = u.replace("name=small", "name=large").replace("name=medium", "name=large").replace("name=orig", "name=large");
-            String type = m.optString("type", "photo").equals("video") ? "video" : "image";
+            String type = m.optString("type", "photo");
+            if (type.equals("video")) type = "video";
+            else if (type.equals("gif")) type = "gif";
+            else type = "image";
             String thumb = m.optString("thumbnail_url", "");
-            if (thumb.isEmpty()) thumb = u;
+            if (thumb.isEmpty() && type.equals("image")) thumb = u;
             out.add(new MediaItem(u, type, thumb, title));
         }
     }
 
-    private byte[] httpGetBytes(String urlStr) throws Exception {
+    private HttpURLConnection openConnection(String urlStr) throws Exception {
         HttpURLConnection c;
         Proxy p = getProxy();
         if (p != null) {
@@ -584,17 +610,37 @@ public class MainActivity extends Activity {
         } else {
             c = (HttpURLConnection) new URL(urlStr).openConnection();
         }
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Android)");
+        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+        c.setRequestProperty("Accept", "*/*");
+        c.setRequestProperty("Connection", "close");
         c.setConnectTimeout(15000);
-        c.setReadTimeout(120000);
         c.setInstanceFollowRedirects(true);
-        InputStream in = c.getInputStream();
-        ByteArrayOutputStream bo = new ByteArrayOutputStream();
-        byte[] buf = new byte[65536];
-        int n;
-        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
-        in.close();
-        return bo.toByteArray();
+        return c;
+    }
+
+    private byte[] httpGetBytes(String urlStr) throws Exception {
+        Exception last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            HttpURLConnection c = null;
+            try {
+                c = openConnection(urlStr);
+                c.setReadTimeout(60000);
+                int code = c.getResponseCode();
+                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+                InputStream in = c.getInputStream();
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                in.close();
+                return bo.toByteArray();
+            } catch (Exception e) {
+                last = e;
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        throw last;
     }
 
     private String httpGetString(String urlStr) throws Exception {
@@ -606,32 +652,39 @@ public class MainActivity extends Activity {
     }
 
     private void downloadToFile(String urlStr, String name, ProgressCb cb) throws Exception {
-        HttpURLConnection c;
-        Proxy p = getProxy();
-        if (p != null) {
-            c = (HttpURLConnection) new URL(urlStr).openConnection(p);
-        } else {
-            c = (HttpURLConnection) new URL(urlStr).openConnection();
-        }
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Android)");
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(180000);
-        c.setInstanceFollowRedirects(true);
-        int total = c.getContentLength();
-        OutputStream os = openDownloadStream(name);
-        InputStream in = c.getInputStream();
-        byte[] buf = new byte[65536];
-        int n;
-        long read = 0;
-        while ((n = in.read(buf)) > 0) {
-            os.write(buf, 0, n);
-            read += n;
-            if (cb != null && total > 0) {
-                cb.onProgress((int) Math.min(100, read * 100 / total));
+        Exception last = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            HttpURLConnection c = null;
+            OutputStream os = null;
+            try {
+                c = openConnection(urlStr);
+                c.setReadTimeout(180000);
+                int code = c.getResponseCode();
+                if (code < 200 || code >= 300) throw new Exception("HTTP " + code);
+                int total = c.getContentLength();
+                os = openDownloadStream(name);
+                InputStream in = c.getInputStream();
+                byte[] buf = new byte[65536];
+                int n;
+                long read = 0;
+                while ((n = in.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                    read += n;
+                    if (cb != null && total > 0) {
+                        cb.onProgress((int) Math.min(100, read * 100 / total));
+                    }
+                }
+                in.close();
+                os.close();
+                return;
+            } catch (Exception e) {
+                last = e;
+                if (os != null) try { os.close(); } catch (Exception ignored) { }
+            } finally {
+                if (c != null) c.disconnect();
             }
         }
-        in.close();
-        os.close();
+        throw last;
     }
 
     private void downloadHlsToFile(String masterUrl, String name, ProgressCb cb) throws Exception {
