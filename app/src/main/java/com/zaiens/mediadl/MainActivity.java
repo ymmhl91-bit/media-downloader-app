@@ -66,6 +66,11 @@ public class MainActivity extends Activity {
     private TextView status;
     private GridLayout grid;
     private Button btnParse, btnDownload;
+    private TextView selectionLabel, urlCountLabel;
+    private LinearLayout selectionBar;
+    private Button selAllBtn;
+    private final Set<Integer> selectedIds = new HashSet<>();
+    private boolean selectionMode = false;
     private SharedPreferences prefs;
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -134,8 +139,55 @@ public class MainActivity extends Activity {
         ibg.setColor(0xFF131A26);
         ibg.setCornerRadius(dp(14));
         ibg.setStroke(dp(1), 0xFF1F2937);
+        FrameLayout inputWrap = new FrameLayout(this);
+        input.setPadding(dp(14), dp(12), dp(96), dp(46));
         input.setBackground(ibg);
-        root.addView(input);
+        inputWrap.addView(input, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout quickBar = new LinearLayout(this);
+        quickBar.setOrientation(LinearLayout.HORIZONTAL);
+        GradientDrawable qbg = new GradientDrawable();
+        qbg.setColor(0xFF1B2433);
+        qbg.setCornerRadius(dp(10));
+        quickBar.setBackground(qbg);
+        quickBar.setPadding(dp(2), 0, dp(2), 0);
+
+        Button btnPaste = new Button(this);
+        btnPaste.setText("📋 粘贴");
+        btnPaste.setTextSize(12);
+        btnPaste.setTextColor(0xFF93C5FD);
+        btnPaste.setAllCaps(false);
+        btnPaste.setBackgroundColor(0x00000000);
+        btnPaste.setPadding(dp(8), 0, dp(8), 0);
+        btnPaste.setOnClickListener(v -> pasteFromClipboard());
+        quickBar.addView(btnPaste);
+
+        Button btnClear = new Button(this);
+        btnClear.setText("🗑 全删");
+        btnClear.setTextSize(12);
+        btnClear.setTextColor(0xFFFCA5A5);
+        btnClear.setAllCaps(false);
+        btnClear.setBackgroundColor(0x00000000);
+        btnClear.setPadding(dp(8), 0, dp(8), 0);
+        btnClear.setOnClickListener(v -> clearInputAndClipboard());
+        quickBar.addView(btnClear);
+
+        FrameLayout.LayoutParams qlp = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.RIGHT);
+        qlp.setMargins(0, 0, dp(8), dp(8));
+        inputWrap.addView(quickBar, qlp);
+        root.addView(inputWrap);
+
+        input.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) {
+                if (urlCountLabel != null) {
+                    urlCountLabel.setText("支持换行 / 空格 / 逗号分隔，自动去重 · 已识别 " + splitUrls(s.toString()).size() + " 个链接");
+                }
+            }
+        });
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -168,19 +220,74 @@ public class MainActivity extends Activity {
         btnDownload.setBackground(dbg);
         btnDownload.setPadding(dp(18), dp(10), dp(18), dp(10));
         btnDownload.setEnabled(false);
-        btnDownload.setOnClickListener(v -> startDownload());
+        btnDownload.setOnClickListener(v -> {
+            if (selectionMode) startDownloadSelected();
+            else startDownload();
+        });
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         dlp.setMargins(dp(8), 0, 0, 0);
         bar.addView(btnDownload, dlp);
         root.addView(bar);
 
-        TextView hint = new TextView(this);
-        hint.setText("支持换行 / 空格 / 逗号分隔，自动去重");
-        hint.setTextSize(11);
-        hint.setTextColor(0xFF5A657A);
-        hint.setPadding(dp(2), 0, 0, dp(12));
-        root.addView(hint);
+        urlCountLabel = new TextView(this);
+        urlCountLabel.setText("支持换行 / 空格 / 逗号分隔，自动去重 · 已识别 0 个链接");
+        urlCountLabel.setTextSize(11);
+        urlCountLabel.setTextColor(0xFF5A657A);
+        urlCountLabel.setPadding(dp(2), 0, 0, dp(10));
+        root.addView(urlCountLabel);
+
+        // 多选操作栏（进入多选后显示）
+        selectionBar = new LinearLayout(this);
+        selectionBar.setOrientation(LinearLayout.VERTICAL);
+        selectionBar.setBackgroundColor(0xFF131C2B);
+        selectionBar.setPadding(dp(8), dp(6), dp(8), dp(8));
+        selectionBar.setVisibility(View.GONE);
+
+        selectionLabel = new TextView(this);
+        selectionLabel.setTextColor(0xFF60A5FA);
+        selectionLabel.setTextSize(12);
+        selectionLabel.setPadding(dp(4), 0, 0, dp(4));
+        selectionBar.addView(selectionLabel);
+
+        LinearLayout selBtns = new LinearLayout(this);
+        selBtns.setOrientation(LinearLayout.HORIZONTAL);
+        selBtns.setGravity(Gravity.CENTER_VERTICAL);
+
+        selAllBtn = smallActionBtn("全选", 0xFF60A5FA);
+        selAllBtn.setOnClickListener(v -> {
+            if (selectedIds.size() == parsedItems.size()) selectedIds.clear();
+            else for (int i = 0; i < parsedItems.size(); i++) selectedIds.add(i);
+            rebuildSelectionCards();
+            updateSelectionUi();
+        });
+        selBtns.addView(selAllBtn);
+
+        Button btnInvert = smallActionBtn("反选", 0xFF60A5FA);
+        btnInvert.setOnClickListener(v -> {
+            Set<Integer> next = new HashSet<>();
+            for (int i = 0; i < parsedItems.size(); i++) if (!selectedIds.contains(i)) next.add(i);
+            selectedIds.clear();
+            selectedIds.addAll(next);
+            rebuildSelectionCards();
+            updateSelectionUi();
+        });
+        selBtns.addView(btnInvert);
+
+        Button btnCopySel = smallActionBtn("复制链接", 0xFF4ADE80);
+        btnCopySel.setOnClickListener(v -> copySelectedUrls());
+        selBtns.addView(btnCopySel);
+
+        Button btnRemoveSel = smallActionBtn("移除", 0xFFF87171);
+        btnRemoveSel.setOnClickListener(v -> removeSelected());
+        selBtns.addView(btnRemoveSel);
+
+        Button btnDoneSel = smallActionBtn("完成", 0xFFE5E7EB);
+        btnDoneSel.setOnClickListener(v -> exitSelectionMode());
+        selBtns.addView(btnDoneSel);
+
+        selectionBar.addView(selBtns);
+        root.addView(selectionBar);
 
         status = new TextView(this);
         status.setTextSize(13);
@@ -266,6 +373,23 @@ public class MainActivity extends Activity {
         bg.setColor(active ? 0xFF1E293B : 0x00000000);
         bg.setCornerRadius(dp(10));
         b.setBackground(bg);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (selectionMode) {
+            exitSelectionMode();
+            return;
+        }
+        if (downloadedView != null && downloadedView.getVisibility() == View.VISIBLE) {
+            switchTab(0);
+            return;
+        }
+        if (settingsView != null && settingsView.getVisibility() == View.VISIBLE) {
+            switchTab(0);
+            return;
+        }
+        super.onBackPressed();
     }
 
     @Override
@@ -375,6 +499,9 @@ public class MainActivity extends Activity {
             return;
         }
         parsing = true;
+        selectedIds.clear();
+        selectionMode = false;
+        if (selectionBar != null) selectionBar.setVisibility(View.GONE);
         grid.removeAllViews();
         progressBars.clear();
         parsedItems.clear();
@@ -417,19 +544,38 @@ public class MainActivity extends Activity {
     }
 
     private void startDownload() {
-        if (parsedItems.isEmpty()) {
+        if (selectionMode) { startDownloadSelected(); return; }
+        startDownloadList(new ArrayList<>(parsedItems));
+    }
+
+    private void startDownloadSelected() {
+        if (selectedIds.isEmpty()) {
+            Toast.makeText(this, "请先勾选要下载的媒体", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<MediaItem> list = new ArrayList<>();
+        for (int i = 0; i < parsedItems.size(); i++) {
+            if (selectedIds.contains(i)) list.add(parsedItems.get(i));
+        }
+        startDownloadList(list);
+    }
+
+    private void startDownloadList(final List<MediaItem> flist) {
+        if (flist.isEmpty()) {
             log("请先点击「解析链接」解析媒体", 0xFFF87171);
             return;
         }
-        final List<MediaItem> flist = new ArrayList<>(parsedItems);
         btnDownload.setEnabled(false);
         btnParse.setEnabled(false);
         log("排队下载 " + flist.size() + " 个媒体...");
         final int[] counter = {0};
+        final boolean[] anyOk = {false};
         final Object lock = new Object();
         for (int i = 0; i < flist.size(); i++) {
             final MediaItem it = flist.get(i);
-            final int id = i;
+            // 用原列表中的真实索引定位进度条
+            int origIdx = parsedItems.indexOf(it);
+            final int id = origIdx >= 0 ? origIdx : i;
             final String fn = nameOf(it);
             pool.execute(() -> {
                 final ProgressBar pb = progressBars.get("dl_" + id);
@@ -451,16 +597,19 @@ public class MainActivity extends Activity {
                 }
                 boolean allDone;
                 synchronized (lock) {
+                    if (ok) anyOk[0] = true;
                     counter[0]++;
                     allDone = (counter[0] == flist.size());
                 }
                 if (allDone) {
-                    final boolean fok = ok;
                     ui.post(() -> {
                         btnParse.setEnabled(true);
-                        btnDownload.setEnabled(true);
+                        updateSelectionUi();
                         log("✅ 下载完成，已保存到：" + downloadDirLabel()
-                            + (fok ? "" : "（部分文件失败，请查看日志）"), 0xFF4ADE80);
+                            + (anyOk[0] ? "" : "（部分文件失败，请查看日志）"), 0xFF4ADE80);
+                        if (downloadedPage != null && downloadedView != null && downloadedView.getVisibility() == View.VISIBLE) {
+                            downloadedPage.refresh();
+                        }
                     });
                 }
             });
@@ -473,14 +622,27 @@ public class MainActivity extends Activity {
         String label = prefs.getString("download_dir_label", "");
         return label.isEmpty() ? tree : label;
     }
+    private void rebuildSelectionCards() {
+        grid.removeAllViews();
+        progressBars.clear();
+        for (int i = 0; i < parsedItems.size(); i++) addCard(parsedItems.get(i), i);
+    }
+
     private void addCard(MediaItem it, int id) {
         FrameLayout wrap = new FrameLayout(this);
+        GridLayout.LayoutParams wlp = new GridLayout.LayoutParams();
+        wlp.width = 0;
+        wlp.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+        wlp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        wrap.setLayoutParams(wlp);
+
+        boolean selected = selectedIds.contains(id);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF131A26);
+        bg.setColor(selected ? 0xFF152238 : 0xFF131A26);
         bg.setCornerRadius(dp(10));
-        bg.setStroke(dp(1), 0xFF1F2937);
+        bg.setStroke(selected ? dp(2) : dp(1), selected ? 0xFF3B82F6 : 0xFF1F2937);
         card.setBackground(bg);
 
         FrameLayout thumb = new FrameLayout(this);
@@ -520,6 +682,23 @@ public class MainActivity extends Activity {
         blp.gravity = Gravity.TOP | Gravity.RIGHT;
         blp.setMargins(0, dp(6), dp(6), 0);
         thumb.addView(badge, blp);
+
+        // 左上角勾选框（非多选模式下隐藏，长按或双击激活）
+        TextView check = new TextView(this);
+        check.setText(selected ? "✔" : "○");
+        check.setTextSize(15);
+        check.setTextColor(selected ? 0xFFFFFFFF : 0xFFE5E7EB);
+        GradientDrawable ckBg = new GradientDrawable();
+        ckBg.setShape(GradientDrawable.OVAL);
+        ckBg.setColor(selected ? 0xFF3B82F6 : 0xAA0B0F17);
+        ckBg.setStroke(dp(1), selected ? 0xFF3B82F6 : 0xFFCBD5E1);
+        check.setBackground(ckBg);
+        check.setGravity(Gravity.CENTER);
+        FrameLayout.LayoutParams cklp = new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.TOP | Gravity.LEFT);
+        cklp.setMargins(dp(6), dp(6), 0, 0);
+        check.setVisibility(selectionMode || selected ? View.VISIBLE : View.VISIBLE);
+        thumb.addView(check, cklp);
+        check.setAlpha(selectionMode || selected ? 1f : 0.55f);
         card.addView(thumb);
 
         TextView meta = new TextView(this);
@@ -530,23 +709,279 @@ public class MainActivity extends Activity {
         meta.setPadding(dp(10), dp(8), dp(10), dp(2));
         card.addView(meta);
 
+        // 底部行：提示 + 右下角三个点「⋮」按钮
+        LinearLayout bottomRow = new LinearLayout(this);
+        bottomRow.setOrientation(LinearLayout.HORIZONTAL);
+        bottomRow.setGravity(Gravity.CENTER_VERTICAL);
+        bottomRow.setPadding(dp(10), 0, dp(6), dp(2));
+        TextView hintTv = new TextView(this);
+        hintTv.setText(selectionMode ? (selected ? "已选中" : "点击勾选") : "双击多选 · 单击预览");
+        hintTv.setTextSize(10);
+        hintTv.setTextColor(selectionMode ? 0xFF60A5FA : 0xFF5A657A);
+        bottomRow.addView(hintTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button moreBtn = new Button(this);
+        moreBtn.setText("⋮");
+        moreBtn.setTextSize(18);
+        moreBtn.setTextColor(0xFFCBD5E1);
+        moreBtn.setAllCaps(false);
+        moreBtn.setPadding(0, 0, 0, 0);
+        moreBtn.setBackgroundColor(0x00000000);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(38), dp(34));
+        moreBtn.setLayoutParams(mlp);
+        moreBtn.setOnClickListener(v -> {
+            if (!selectionMode) {
+                selectionMode = true;
+                selectionBar.setVisibility(View.VISIBLE);
+                selectedIds.add(id);
+                rebuildSelectionCards();
+                updateSelectionUi();
+            } else {
+                toggleSelect(id);
+            }
+        });
+        bottomRow.addView(moreBtn);
+        card.addView(bottomRow);
+
         ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         pb.setMax(100);
         pb.setProgress(0);
-        pb.setPadding(dp(10), 0, dp(10), 0);
         try {
-            android.content.res.ColorStateList tint = android.content.res.ColorStateList.valueOf(0xFF3B82F6);
-            pb.setProgressTintList(tint);
+            pb.setProgressTintList(android.content.res.ColorStateList.valueOf(0xFF3B82F6));
             pb.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF1F2937));
         } catch (Exception e) { }
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(6));
-        plp.setMargins(dp(10), dp(4), dp(10), dp(6));
+        plp.setMargins(dp(10), dp(4), dp(10), dp(8));
         card.addView(pb, plp);
         progressBars.put("dl_" + id, pb);
 
+        // 手势：单击预览（多选时切换勾选）、双击进入多选、长按进入多选并弹出菜单
+        final long[] lastClick = {0L};
+        View.OnTouchListener touch = new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, android.view.MotionEvent event) {
+                if (event.getAction() == android.view.MotionEvent.ACTION_UP) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastClick[0] < 300) {
+                        lastClick[0] = 0L;
+                        if (!selectionMode) {
+                            selectionMode = true;
+                            selectionBar.setVisibility(View.VISIBLE);
+                            selectedIds.add(id);
+                            rebuildSelectionCards();
+                            updateSelectionUi();
+                            Toast.makeText(MainActivity.this, "已进入多选模式：双击或点右下角 ⋮ 继续勾选", Toast.LENGTH_SHORT).show();
+                        } else {
+                            toggleSelect(id);
+                        }
+                        return true;
+                    }
+                    lastClick[0] = now;
+                    ui.postDelayed(() -> {
+                        if (lastClick[0] != 0L) {
+                            if (selectionMode) toggleSelect(id);
+                            else previewItem(it, id);
+                        }
+                    }, 310);
+                    return true;
+                }
+                return false;
+            }
+        };
+        card.setOnTouchListener(touch);
+        check.setOnClickListener(v -> {
+            if (!selectionMode) {
+                selectionMode = true;
+                selectionBar.setVisibility(View.VISIBLE);
+                selectedIds.add(id);
+                rebuildSelectionCards();
+            } else {
+                toggleSelect(id);
+                return;
+            }
+            updateSelectionUi();
+        });
+        card.setOnLongClickListener(v -> {
+            if (!selectionMode) {
+                selectionMode = true;
+                selectionBar.setVisibility(View.VISIBLE);
+                selectedIds.add(id);
+                rebuildSelectionCards();
+                updateSelectionUi();
+            }
+            showItemMenu(it, id);
+            return true;
+        });
+
         wrap.addView(card);
         grid.addView(wrap);
+    }
+
+    private Button smallActionBtn(String text, int color) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setTextSize(11);
+        b.setTextColor(color);
+        b.setAllCaps(false);
+        b.setPadding(dp(8), dp(2), dp(8), dp(2));
+        b.setBackgroundColor(0x00000000);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void toggleSelect(int id) {
+        if (selectedIds.contains(id)) selectedIds.remove(id);
+        else selectedIds.add(id);
+        rebuildSelectionCards();
+        updateSelectionUi();
+    }
+
+    private void exitSelectionMode() {
+        selectionMode = false;
+        selectedIds.clear();
+        selectionBar.setVisibility(View.GONE);
+        rebuildSelectionCards();
+        updateSelectionUi();
+    }
+
+    private void updateSelectionUi() {
+        if (selectionBar == null) return;
+        selectionBar.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+        selectionLabel.setText("已选中 " + selectedIds.size() + " / " + parsedItems.size() + " 项（单击卡片可勾选）");
+        selAllBtn.setText(selectedIds.size() == parsedItems.size() && !parsedItems.isEmpty() ? "取消全选" : "全选");
+        if (selectionMode) {
+            btnDownload.setEnabled(!selectedIds.isEmpty());
+            btnDownload.setText("下载所选 (" + selectedIds.size() + ")");
+        } else {
+            btnDownload.setEnabled(!parsedItems.isEmpty());
+            btnDownload.setText("下载");
+        }
+    }
+
+    private void copySelectedUrls() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parsedItems.size(); i++) {
+            if (selectedIds.contains(i)) {
+                if (sb.length() > 0) sb.append("\n");
+                sb.append(parsedItems.get(i).url);
+            }
+        }
+        if (sb.length() == 0) { Toast.makeText(this, "没有选中的链接", Toast.LENGTH_SHORT).show(); return; }
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("media_urls", sb.toString()));
+        Toast.makeText(this, "已复制 " + selectedIds.size() + " 个链接到剪切板", Toast.LENGTH_SHORT).show();
+    }
+
+    private void removeSelected() {
+        if (selectedIds.isEmpty()) return;
+        List<MediaItem> next = new ArrayList<>();
+        for (int i = 0; i < parsedItems.size(); i++) {
+            if (!selectedIds.contains(i)) next.add(parsedItems.get(i));
+        }
+        parsedItems.clear();
+        parsedItems.addAll(next);
+        selectedIds.clear();
+        rebuildSelectionCards();
+        if (parsedItems.isEmpty()) exitSelectionMode();
+        else updateSelectionUi();
+        log("已移除所选媒体，剩余 " + parsedItems.size() + " 项");
+    }
+
+    private void showItemMenu(final MediaItem it, final int id) {
+        final String[] actions = {"✔ 选中此项并进入多选", "▶ 立即预览", "⬇ 单独下载此项", "🔗 复制此项链接", "✖ 从列表中移除"};
+        new AlertDialog.Builder(this)
+            .setTitle(it.type.equals("video") ? "🎬 视频" : it.type.equals("gif") ? "✨ 动图" : "🖼️ 图片")
+            .setItems(actions, (d, which) -> {
+                switch (which) {
+                    case 0:
+                        selectionMode = true;
+                        selectedIds.add(id);
+                        rebuildSelectionCards();
+                        updateSelectionUi();
+                        break;
+                    case 1:
+                        previewItem(it, id);
+                        break;
+                    case 2:
+                        List<MediaItem> one = new ArrayList<>();
+                        one.add(it);
+                        startDownloadList(one);
+                        break;
+                    case 3:
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("url", it.url));
+                        Toast.makeText(this, "已复制链接", Toast.LENGTH_SHORT).show();
+                        break;
+                    case 4:
+                        if (id < parsedItems.size()) {
+                            parsedItems.remove(id);
+                            selectedIds.remove(id);
+                            rebuildSelectionCards();
+                            btnDownload.setEnabled(!parsedItems.isEmpty() && !selectionMode);
+                            log("已移除该媒体，剩余 " + parsedItems.size() + " 项");
+                        }
+                        break;
+                }
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    /** 预览：视频用内置播放器（带代理支持提示），图片用应用内双指缩放查看器 */
+    private void previewItem(final MediaItem it, int id) {
+        if (it.type.equals("video") || it.type.equals("gif") && it.url.endsWith(".mp4")) {
+            Toast.makeText(this, "正在用内置播放器打开（如直连受限，可先在设置里配置代理）", Toast.LENGTH_SHORT).show();
+            MediaViewer.playVideo(this, Uri.parse(it.url), it.title, false, null);
+        } else if (it.url.contains("playlist.m3u8")) {
+            Toast.makeText(this, "m3u8 流在线播放可能受格式限制，推荐下载后播放", Toast.LENGTH_SHORT).show();
+            MediaViewer.playVideo(this, Uri.parse(it.url), it.title, false, null);
+        } else {
+            Bitmap cached = thumbCache.get(it.url);
+            Toast.makeText(this, "加载预览图…", Toast.LENGTH_SHORT).show();
+            pool.execute(() -> {
+                Bitmap full = null;
+                try {
+                    byte[] b = httpGetBytes(it.url);
+                    full = BitmapFactory.decodeByteArray(b, 0, b.length);
+                } catch (Exception ignored) { }
+                final Bitmap show = full != null ? full : cached;
+                ui.post(() -> {
+                    if (show != null) MediaViewer.showImage(this, show, it.title);
+                    else Toast.makeText(this, "预览加载失败，请检查网络或代理", Toast.LENGTH_SHORT).show();
+                });
+            });
+        }
+    }
+
+    private void pasteFromClipboard() {
+        try {
+            android.content.ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                Toast.makeText(this, "剪切板为空", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            CharSequence cs = clip.getItemAt(0).coerceToText(this);
+            if (cs == null || cs.toString().trim().isEmpty()) {
+                Toast.makeText(this, "剪切板没有文字内容", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            String text = cs.toString();
+            String cur = input.getText().toString();
+            if (cur.trim().isEmpty()) input.setText(text);
+            else input.setText(cur + (cur.endsWith("\n") ? "" : "\n") + text);
+            input.setSelection(input.getText().length());
+            Toast.makeText(this, "已粘贴到输入框", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "读取剪切板失败", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void clearInputAndClipboard() {
+        input.setText("");
+        lastAutoClip = "";
+        // 同步清空剪切板，防止开启自动剪切板时输入框立刻被回填
+        try { cm.setPrimaryClip(android.content.ClipData.newPlainText("clear", "")); } catch (Exception ignored) {}
+        Toast.makeText(this, "已清空输入框", Toast.LENGTH_SHORT).show();
     }
 
     private void loadThumb(MediaItem it, ImageView iv) {

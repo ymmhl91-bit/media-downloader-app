@@ -3,8 +3,9 @@ package com.zaiens.mediadl;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -20,6 +21,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -30,11 +32,20 @@ public class DownloadedPage {
     private final MainActivity activity;
     private final SharedPreferences prefs;
     private LinearLayout listBox;
-    private TextView dirLabel;
+    private TextView dirLabel, countLabel;
+    private Button filterAll, filterVideo, filterImage;
+    private int filterMode = 0; // 0 全部, 1 视频, 2 图片/GIF
+    private final List<Entry> allEntries = new ArrayList<>();
 
     private static class Entry {
         String name, uriStr, mime;
         long size, modified;
+        boolean isVideo() {
+            String n = name.toLowerCase(Locale.US);
+            return (mime != null && mime.startsWith("video/")) || n.endsWith(".mp4") || n.endsWith(".ts")
+                || n.endsWith(".mov") || n.endsWith(".webm");
+        }
+        boolean isGif() { return name.toLowerCase(Locale.US).endsWith(".gif"); }
     }
 
     public DownloadedPage(MainActivity activity) {
@@ -67,8 +78,33 @@ public class DownloadedPage {
         dirLabel = new TextView(activity);
         dirLabel.setTextSize(12);
         dirLabel.setTextColor(0xFF8B94A7);
-        dirLabel.setPadding(0, dp(4), 0, dp(12));
+        dirLabel.setPadding(0, dp(4), 0, dp(6));
         root.addView(dirLabel);
+
+        LinearLayout filterBar = new LinearLayout(activity);
+        filterBar.setOrientation(LinearLayout.HORIZONTAL);
+        filterBar.setGravity(Gravity.CENTER_VERTICAL);
+        filterBar.setPadding(0, 0, 0, dp(8));
+        filterAll = makeFilterBtn("全部", 0);
+        filterVideo = makeFilterBtn("视频", 1);
+        filterImage = makeFilterBtn("图片/GIF", 2);
+        filterBar.addView(filterAll);
+        filterBar.addView(filterVideo);
+        filterBar.addView(filterImage);
+        countLabel = new TextView(activity);
+        countLabel.setTextSize(11);
+        countLabel.setTextColor(0xFF6B7280);
+        countLabel.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        filterBar.addView(countLabel, clp);
+        root.addView(filterBar);
+
+        TextView tip = new TextView(activity);
+        tip.setText("点击内置播放/看图 · 长按外部打开 · MP4 支持转 GIF");
+        tip.setTextSize(11);
+        tip.setTextColor(0xFF5A657A);
+        tip.setPadding(0, 0, 0, dp(8));
+        root.addView(tip);
 
         ScrollView sc = new ScrollView(activity);
         sc.setVerticalScrollBarEnabled(false);
@@ -80,7 +116,33 @@ public class DownloadedPage {
         return root;
     }
 
+    private Button makeFilterBtn(String text, int mode) {
+        Button b = outlineButton(text);
+        b.setOnClickListener(v -> { filterMode = mode; styleFilters(); renderFiltered(); });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, 0, dp(6), 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void styleFilters() {
+        styleFilterBtn(filterAll, filterMode == 0);
+        styleFilterBtn(filterVideo, filterMode == 1);
+        styleFilterBtn(filterImage, filterMode == 2);
+    }
+
+    private void styleFilterBtn(Button b, boolean active) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(active ? 0xFF1E3A5F : 0x00000000);
+        bg.setCornerRadius(dp(10));
+        bg.setStroke(dp(1), active ? 0xFF3B82F6 : 0xFF374151);
+        b.setBackground(bg);
+        b.setTextColor(active ? 0xFF60A5FA : 0xFF9AA3B2);
+    }
+
     public void refresh() {
+        styleFilters();
         String tree = prefs.getString("download_tree_uri", "");
         String label = prefs.getString("download_dir_label", "");
         dirLabel.setText("当前目录：" + (tree == null || tree.isEmpty()
@@ -106,14 +168,16 @@ public class DownloadedPage {
                     Toast.makeText(activity, "读取目录失败: " + e.getMessage(), Toast.LENGTH_SHORT).show());
             }
             java.util.Collections.sort(items, (a, b) -> Long.compare(b.modified, a.modified));
-            activity.runOnUiThread(() -> render(items));
+            activity.runOnUiThread(() -> {
+                allEntries.clear();
+                allEntries.addAll(items);
+                renderFiltered();
+            });
         });
         t.start();
     }
 
     private void queryTree(Uri treeUri, List<Entry> out) {
-        Uri dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri,
-            DocumentsContract.getTreeDocumentId(treeUri));
         Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri,
             DocumentsContract.getTreeDocumentId(treeUri));
         String[] proj = {
@@ -164,7 +228,7 @@ public class DownloadedPage {
                 int iMime = c.getColumnIndex(proj[2]);
                 int iSize = c.getColumnIndex(proj[3]);
                 int iMod = c.getColumnIndex(proj[4]);
-                while (c.moveToNext() && out.size() < 300) {
+                while (c.moveToNext() && out.size() < 500) {
                     String name = c.getString(iName);
                     String mime = c.getString(iMime);
                     if (!isMedia(name, mime)) continue;
@@ -203,11 +267,22 @@ public class DownloadedPage {
             || n.endsWith(".webp") || n.endsWith(".mov") || n.endsWith(".webm");
     }
 
+    private void renderFiltered() {
+        List<Entry> shown = new ArrayList<>();
+        for (Entry e : allEntries) {
+            if (filterMode == 1 && !e.isVideo()) continue;
+            if (filterMode == 2 && e.isVideo()) continue;
+            shown.add(e);
+        }
+        countLabel.setText(shown.size() + " 个文件");
+        render(shown);
+    }
+
     private void render(List<Entry> items) {
         listBox.removeAllViews();
         if (items.isEmpty()) {
             TextView empty = new TextView(activity);
-            empty.setText("暂无已下载的媒体文件。\n到「下载」页解析并下载后会显示在这里。");
+            empty.setText("暂无匹配的媒体文件。\n到「下载」页解析并下载后会显示在这里。");
             empty.setTextSize(14);
             empty.setTextColor(0xFF8B94A7);
             empty.setGravity(Gravity.CENTER);
@@ -225,18 +300,17 @@ public class DownloadedPage {
             bg.setCornerRadius(dp(10));
             bg.setStroke(dp(1), 0xFF1F2937);
             card.setBackground(bg);
-            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            card.setPadding(dp(12), dp(10), dp(10), dp(10));
 
             String n = e.name.toLowerCase(Locale.US);
             TextView icon = new TextView(activity);
-            icon.setText(n.endsWith(".mp4") || n.endsWith(".ts") || n.endsWith(".mov") || n.endsWith(".webm")
-                ? "🎬" : n.endsWith(".gif") ? "✨" : "🖼️");
+            icon.setText(e.isVideo() ? "🎬" : e.isGif() ? "✨" : "🖼️");
             icon.setTextSize(20);
             card.addView(icon);
 
             LinearLayout mid = new LinearLayout(activity);
             mid.setOrientation(LinearLayout.VERTICAL);
-            mid.setPadding(dp(10), 0, dp(8), 0);
+            mid.setPadding(dp(10), 0, dp(6), 0);
             TextView name = new TextView(activity);
             name.setText(e.name);
             name.setTextSize(13);
@@ -253,9 +327,24 @@ public class DownloadedPage {
             mid.addView(info);
             card.addView(mid, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            Button open = outlineButton("打开");
-            open.setOnClickListener(v -> openEntry(e));
-            card.addView(open);
+            // 视频显示转 GIF 按钮
+            if (e.isVideo()) {
+                Button gifBtn = outlineButton("转GIF");
+                gifBtn.setTextColor(0xFF60A5FA);
+                gifBtn.setOnClickListener(v -> GifTasks.showModeDialog(activity, Uri.parse(e.uriStr), e.name));
+                LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                glp.setMargins(0, 0, dp(6), 0);
+                card.addView(gifBtn, glp);
+            }
+
+            Button play = outlineButton(e.isVideo() ? "播放" : "查看");
+            play.setTextColor(0xFF4ADE80);
+            play.setOnClickListener(v -> openBuiltin(e));
+            card.addView(play);
+
+            card.setOnClickListener(v -> openBuiltin(e));
+            card.setOnLongClickListener(v -> { openExternal(e); return true; });
 
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -264,26 +353,64 @@ public class DownloadedPage {
         }
     }
 
-    private void openEntry(Entry e) {
+    /** 内置播放器 / 图片缩放查看 / 本地 GIF 动图播放 */
+    private void openBuiltin(Entry e) {
+        Uri uri = Uri.parse(e.uriStr);
+        if (e.isVideo()) {
+            MediaViewer.playVideo(activity, uri, e.name, true,
+                () -> GifTasks.showModeDialog(activity, uri, e.name));
+        } else if (e.isGif()) {
+            Thread t = new Thread(() -> {
+                try {
+                    File tmp = StorageHelper.copyToCache(activity, uri, ".gif");
+                    activity.runOnUiThread(() -> MediaViewer.showGif(activity, tmp, e.name));
+                } catch (Exception ex) {
+                    activity.runOnUiThread(() -> { Toast.makeText(activity, "GIF 加载失败", Toast.LENGTH_SHORT).show(); openExternal(e); });
+                }
+            });
+            t.start();
+        } else {
+            Thread t = new Thread(() -> {
+                Bitmap bmp = decodeSampled(uri, 2560);
+                activity.runOnUiThread(() -> {
+                    if (bmp != null) MediaViewer.showImage(activity, bmp, e.name);
+                    else { Toast.makeText(activity, "图片解码失败，改用系统应用", Toast.LENGTH_SHORT).show(); openExternal(e); }
+                });
+            });
+            t.start();
+        }
+    }
+
+    private Bitmap decodeSampled(Uri uri, int maxDim) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            int sample = 1;
+            int w = bounds.outWidth, h = bounds.outHeight;
+            while (Math.max(w / sample, h / sample) > maxDim && sample < 32) sample *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+                return BitmapFactory.decodeStream(in, null, opts);
+            }
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private void openExternal(Entry e) {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            String mime = e.mime != null && !e.mime.isEmpty() ? e.mime : guessMime(e.name);
+            String mime = e.mime != null && !e.mime.isEmpty() ? e.mime : StorageHelper.mimeOf(e.name);
             intent.setDataAndType(Uri.parse(e.uriStr), mime);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             activity.startActivity(intent);
         } catch (Exception ex) {
-            Toast.makeText(activity, "没有可打开该文件的应用", Toast.LENGTH_SHORT).show();
+            Toast.makeText(activity, "没有可打开该文件的外部应用", Toast.LENGTH_SHORT).show();
         }
-    }
-
-    private String guessMime(String name) {
-        String n = name.toLowerCase(Locale.US);
-        if (n.endsWith(".mp4")) return "video/mp4";
-        if (n.endsWith(".ts")) return "video/mp2t";
-        if (n.endsWith(".gif")) return "image/gif";
-        if (n.endsWith(".png")) return "image/png";
-        if (n.endsWith(".webp")) return "image/webp";
-        return "image/jpeg";
     }
 
     private String formatSize(long size) {
