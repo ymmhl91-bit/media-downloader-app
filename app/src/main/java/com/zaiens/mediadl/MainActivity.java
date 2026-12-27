@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ContentValues;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -19,6 +20,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -63,12 +65,16 @@ public class MainActivity extends Activity {
     private EditText input;
     private TextView status;
     private GridLayout grid;
-    private Button btn;
+    private Button btnParse, btnDownload;
     private SharedPreferences prefs;
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Map<String, Bitmap> thumbCache = new LinkedHashMap<>();
     private final Map<String, ProgressBar> progressBars = new LinkedHashMap<>();
+    private final List<MediaItem> parsedItems = new ArrayList<>();
+    private String lastAutoClip = "";
+    private boolean parsing = false;
+    private ClipboardManager cm;
 
     private static class MediaItem {
         String url, type, thumb, title;
@@ -120,19 +126,37 @@ public class MainActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(0, dp(14), 0, dp(4));
 
-        btn = new Button(this);
-        btn.setText("批量解析下载");
-        btn.setTextSize(16);
-        btn.setTextColor(0xFFFFFFFF);
-        btn.setTypeface(btn.getTypeface(), 1);
-        btn.setAllCaps(false);
+        btnParse = new Button(this);
+        btnParse.setText("解析链接");
+        btnParse.setTextSize(15);
+        btnParse.setTextColor(0xFFFFFFFF);
+        btnParse.setTypeface(btnParse.getTypeface(), 1);
+        btnParse.setAllCaps(false);
         GradientDrawable bgb = new GradientDrawable();
         bgb.setColor(0xFF3B82F6);
         bgb.setCornerRadius(dp(14));
-        btn.setBackground(bgb);
-        btn.setPadding(dp(24), dp(10), dp(24), dp(10));
-        btn.setOnClickListener(v -> start());
-        bar.addView(btn);
+        btnParse.setBackground(bgb);
+        btnParse.setPadding(dp(18), dp(10), dp(18), dp(10));
+        btnParse.setOnClickListener(v -> startParse(false));
+        bar.addView(btnParse);
+
+        btnDownload = new Button(this);
+        btnDownload.setText("下载");
+        btnDownload.setTextSize(15);
+        btnDownload.setTextColor(0xFFFFFFFF);
+        btnDownload.setTypeface(btnDownload.getTypeface(), 1);
+        btnDownload.setAllCaps(false);
+        GradientDrawable dbg = new GradientDrawable();
+        dbg.setColor(0xFF16A34A);
+        dbg.setCornerRadius(dp(14));
+        btnDownload.setBackground(dbg);
+        btnDownload.setPadding(dp(18), dp(10), dp(18), dp(10));
+        btnDownload.setEnabled(false);
+        btnDownload.setOnClickListener(v -> startDownload());
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        dlp.setMargins(dp(8), 0, 0, 0);
+        bar.addView(btnDownload, dlp);
 
         Button btnSettings = new Button(this);
         btnSettings.setText("⚙️ 设置");
@@ -144,9 +168,12 @@ public class MainActivity extends Activity {
         sbg.setCornerRadius(dp(12));
         sbg.setStroke(dp(1), 0xFF374151);
         btnSettings.setBackground(sbg);
-        btnSettings.setPadding(dp(14), 0, dp(14), 0);
+        btnSettings.setPadding(dp(12), 0, dp(12), 0);
         btnSettings.setOnClickListener(v -> startActivity(new android.content.Intent(this, SettingsActivity.class)));
-        bar.addView(btnSettings);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.setMargins(dp(8), 0, 0, 0);
+        bar.addView(btnSettings, slp);
         root.addView(bar);
 
         TextView hint = new TextView(this);
@@ -173,6 +200,52 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         prefs = getSharedPreferences("media_dl", MODE_PRIVATE);
+        cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+    }
+
+    private final ClipboardManager.OnPrimaryClipChangedListener clipListener = new ClipboardManager.OnPrimaryClipChangedListener() {
+        @Override
+        public void onPrimaryClipChanged() {
+            if (prefs != null && prefs.getBoolean("auto_clipboard", false)) {
+                ui.postDelayed(() -> checkClipboardAndParse(), 300);
+            }
+        }
+    };
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (cm != null) {
+            try { cm.addPrimaryClipChangedListener(clipListener); } catch (Exception ignored) { }
+        }
+        checkClipboardAndParse();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (cm != null) {
+            try { cm.removePrimaryClipChangedListener(clipListener); } catch (Exception ignored) { }
+        }
+    }
+
+    private void checkClipboardAndParse() {
+        if (prefs == null || !prefs.getBoolean("auto_clipboard", false)) return;
+        if (parsing || cm == null) return;
+        String text = "";
+        try {
+            android.content.ClipData clip = cm.getPrimaryClip();
+            if (clip != null && clip.getItemCount() > 0) {
+                CharSequence cs = clip.getItemAt(0).getText();
+                if (cs != null) text = cs.toString();
+            }
+        } catch (Exception ignored) { return; }
+        if (!splitUrls(text).isEmpty() && !text.equals(lastAutoClip)) {
+            lastAutoClip = text;
+            input.setText(text);
+            input.setSelection(input.getText().length());
+            startParse(true);
+        }
     }
 
     private int dp(int v) { return (int)(v * getResources().getDisplayMetrics().density); }
@@ -218,13 +291,20 @@ public class MainActivity extends Activity {
             || "-._~:/?#[]@!$&'()*+,;=%".indexOf(c) >= 0;
     }
 
-    private void start() {
+    private void startParse(boolean auto) {
+        if (parsing) return;
         List<String> urls = splitUrls(input.getText().toString());
-        if (urls.isEmpty()) { log("请输入链接", 0xFFF87171); return; }
+        if (urls.isEmpty()) {
+            if (!auto) log("请输入链接", 0xFFF87171);
+            return;
+        }
+        parsing = true;
         grid.removeAllViews();
         progressBars.clear();
-        btn.setEnabled(false);
-        log("已识别 " + urls.size() + " 个链接，解析中...");
+        parsedItems.clear();
+        btnParse.setEnabled(false);
+        btnDownload.setEnabled(false);
+        log(auto ? "剪切板检测到 " + urls.size() + " 个链接，自动解析中..." : "已识别 " + urls.size() + " 个链接，解析中...");
         pool.execute(() -> {
             List<MediaItem> all = new ArrayList<>();
             List<String> errors = new ArrayList<>();
@@ -238,52 +318,86 @@ public class MainActivity extends Activity {
                     errors.add(urls.get(i) + " " + e.getMessage());
                 }
             }
-            if (all.isEmpty()) {
-                ui.post(() -> {
-                    log("❌ 全部失败：\n" + String.join("\n", errors), 0xFFF87171);
-                    btn.setEnabled(true);
-                });
-                return;
-            }
-            ui.post(() -> log("解析到 " + all.size() + " 个媒体（来自 " + (urls.size() - errors.size()) + " 个链接），排队下载中..."));
-            final List<MediaItem> flist = new ArrayList<>(all);
-            final int[] counter = {0};
-            final int[] seq = {0};
-            final Object lock = new Object();
-            for (MediaItem it : flist) {
-                final int id = seq[0]++;
-                final String fn = nameOf(it);
-                ui.post(() -> addCard(it, fn, id));
-                pool.execute(() -> {
-                    final ProgressBar pb = progressBars.get("dl_" + id);
-                    try {
-                        if (it.url.contains("playlist.m3u8")) {
-                            downloadHlsToFile(it.url, fn, pct -> ui.post(() -> {
-                                if (pb != null) pb.setProgress(pct);
-                            }));
-                        } else {
-                            downloadToFile(it.url, fn, pct -> ui.post(() -> {
-                                if (pb != null) pb.setProgress(pct);
-                            }));
-                        }
-                        if (pb != null) ui.post(() -> pb.setProgress(100));
-                    } catch (Exception e) {
-                        log("下载失败: " + it.url + " " + e.getMessage(), 0xFFF87171);
-                    }
-                    synchronized (lock) { counter[0]++; }
-                    if (counter[0] == flist.size()) {
-                        ui.post(() -> {
-                            log("✅ 完成：" + flist.size() + " 个媒体已保存到系统「下载」目录"
-                                + (errors.isEmpty() ? "" : "，另有 " + errors.size() + " 个链接解析失败"), 0xFF4ADE80);
-                            btn.setEnabled(true);
-                        });
-                    }
-                });
-            }
+            final List<MediaItem> result = new ArrayList<>(all);
+            final String errMsg = String.join("\n", errors);
+            final int okCount = urls.size() - errors.size();
+            ui.post(() -> {
+                parsing = false;
+                btnParse.setEnabled(true);
+                for (int i = 0; i < result.size(); i++) {
+                    parsedItems.add(result.get(i));
+                    addCard(result.get(i), i);
+                }
+                if (result.isEmpty()) {
+                    btnDownload.setEnabled(false);
+                    log("❌ 未解析到媒体：\n" + errMsg, 0xFFF87171);
+                } else {
+                    btnDownload.setEnabled(true);
+                    log("✅ 解析到 " + result.size() + " 个媒体（来自 " + okCount + " 个链接），点击「下载」开始保存"
+                        + (errors.isEmpty() ? "" : "（另有 " + errors.size() + " 个链接解析失败）"), 0xFF4ADE80);
+                }
+            });
         });
     }
 
-    private void addCard(MediaItem it, String fn, int id) {
+    private void startDownload() {
+        if (parsedItems.isEmpty()) {
+            log("请先点击「解析链接」解析媒体", 0xFFF87171);
+            return;
+        }
+        final List<MediaItem> flist = new ArrayList<>(parsedItems);
+        btnDownload.setEnabled(false);
+        btnParse.setEnabled(false);
+        log("排队下载 " + flist.size() + " 个媒体...");
+        final int[] counter = {0};
+        final Object lock = new Object();
+        for (int i = 0; i < flist.size(); i++) {
+            final MediaItem it = flist.get(i);
+            final int id = i;
+            final String fn = nameOf(it);
+            pool.execute(() -> {
+                final ProgressBar pb = progressBars.get("dl_" + id);
+                boolean ok = false;
+                try {
+                    if (it.url.contains("playlist.m3u8")) {
+                        downloadHlsToFile(it.url, fn, pct -> ui.post(() -> {
+                            if (pb != null) pb.setProgress(pct);
+                        }));
+                    } else {
+                        downloadToFile(it.url, fn, pct -> ui.post(() -> {
+                            if (pb != null) pb.setProgress(pct);
+                        }));
+                    }
+                    ok = true;
+                    if (pb != null) ui.post(() -> pb.setProgress(100));
+                } catch (Exception e) {
+                    log("下载失败: " + it.url + " " + e.getMessage(), 0xFFF87171);
+                }
+                boolean allDone;
+                synchronized (lock) {
+                    counter[0]++;
+                    allDone = (counter[0] == flist.size());
+                }
+                if (allDone) {
+                    final boolean fok = ok;
+                    ui.post(() -> {
+                        btnParse.setEnabled(true);
+                        btnDownload.setEnabled(true);
+                        log("✅ 下载完成，已保存到：" + downloadDirLabel()
+                            + (fok ? "" : "（部分文件失败，请查看日志）"), 0xFF4ADE80);
+                    });
+                }
+            });
+        }
+    }
+
+    private String downloadDirLabel() {
+        String tree = prefs.getString("download_tree_uri", "");
+        if (tree == null || tree.isEmpty()) return "系统「下载」目录 (Download)";
+        String label = prefs.getString("download_dir_label", "");
+        return label.isEmpty() ? tree : label;
+    }
+    private void addCard(MediaItem it, int id) {
         FrameLayout wrap = new FrameLayout(this);
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -636,17 +750,27 @@ public class MainActivity extends Activity {
     }
 
     private OutputStream openDownloadStream(String name) throws Exception {
-        String mime;
-        if (name.endsWith(".ts")) mime = "video/mp2t";
-        else if (name.endsWith(".mp4")) mime = "video/mp4";
-        else if (name.endsWith(".gif")) mime = "image/gif";
-        else if (name.endsWith(".png")) mime = "image/png";
-        else if (name.endsWith(".webp")) mime = "image/webp";
-        else mime = "image/jpeg";
+        String tree = prefs.getString("download_tree_uri", "");
+        if (tree != null && !tree.isEmpty()) {
+            try {
+                Uri treeUri = Uri.parse(tree);
+                Uri dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri,
+                    DocumentsContract.getTreeDocumentId(treeUri));
+                String mime = mimeOf(name);
+                Uri created = DocumentsContract.createDocument(getContentResolver(), dirUri, mime, name);
+                if (created != null) {
+                    OutputStream os = getContentResolver().openOutputStream(created);
+                    if (os != null) return os;
+                }
+                throw new Exception("无法写入所选目录");
+            } catch (Exception e) {
+                log("自定义目录写入失败，改存默认下载目录: " + e.getMessage(), 0xFFF87171);
+            }
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.Downloads.DISPLAY_NAME, name);
-            cv.put(MediaStore.Downloads.MIME_TYPE, mime);
+            cv.put(MediaStore.Downloads.MIME_TYPE, mimeOf(name));
             Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
             if (uri != null) {
                 return getContentResolver().openOutputStream(uri);
@@ -660,5 +784,14 @@ public class MainActivity extends Activity {
             File f = new File(dir, name);
             return new FileOutputStream(f);
         }
+    }
+
+    private String mimeOf(String name) {
+        if (name.endsWith(".ts")) return "video/mp2t";
+        if (name.endsWith(".mp4")) return "video/mp4";
+        if (name.endsWith(".gif")) return "image/gif";
+        if (name.endsWith(".png")) return "image/png";
+        if (name.endsWith(".webp")) return "image/webp";
+        return "image/jpeg";
     }
 }
