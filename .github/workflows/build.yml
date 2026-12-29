@@ -19,10 +19,11 @@ jobs:
           cache: true
       - name: Create Flutter Android project
         run: |
-          mkdir -p /tmp/media_downloader_build
-          cp pubspec.yaml /tmp/media_downloader_build/pubspec.yaml
-          cp -R lib /tmp/media_downloader_build/lib
+          rm -rf /tmp/media_downloader_build
           flutter create --platforms=android --org com.zaiens --project-name mediadl /tmp/media_downloader_build
+          cp pubspec.yaml /tmp/media_downloader_build/pubspec.yaml
+          rm -rf /tmp/media_downloader_build/lib
+          cp -R lib /tmp/media_downloader_build/lib
       - name: Install dependencies
         working-directory: /tmp/media_downloader_build
         run: flutter pub get
