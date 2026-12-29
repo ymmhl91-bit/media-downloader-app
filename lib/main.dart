@@ -751,14 +751,23 @@ class LocalThumb extends StatefulWidget {
 class _LocalThumbState extends State<LocalThumb> {
   late Future<Uint8List?> fut;
   static final cache = <String, Uint8List?>{};
-  @override void initState() { super.initState(); fut = load(); }
-  @override void didUpdateWidget(covariant LocalThumb old) { super.didUpdateWidget(old); if (old.uri != widget.uri) fut = load(); }
+  @override void initState() { super.initState(); fut = loadWithRetry(); }
+  @override void didUpdateWidget(covariant LocalThumb old) { super.didUpdateWidget(old); if (old.uri != widget.uri) fut = loadWithRetry(); }
+  Future<Uint8List?> loadWithRetry() async {
+    var r = await load();
+    if (r == null || r.isEmpty) {
+      await Future.delayed(const Duration(milliseconds: 1200));
+      r = await load();
+    }
+    return r;
+  }
   Future<Uint8List?> load() async {
     final key = '${widget.uri}_${widget.maxDim}';
-    if (cache.containsKey(key)) return cache[key];
+    final cached = cache[key];
+    if (cached != null) return cached;
     try {
       final b = await channel.invokeMethod<Uint8List>('getThumbnail', {'uri': widget.uri, 'maxDim': widget.maxDim});
-      cache[key] = b;
+      if (b != null && b.isNotEmpty) cache[key] = b;
       return b;
     } catch (_) { return null; }
   }

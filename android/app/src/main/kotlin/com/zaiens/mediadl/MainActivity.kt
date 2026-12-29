@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.database.Cursor
+import android.util.Log
+import android.util.Size
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -38,6 +40,7 @@ import javax.net.ssl.HttpsURLConnection
 class MainActivity : FlutterActivity() {
     private val channelName = "com.zaiens.mediadl/native"
     private val pool = Executors.newCachedThreadPool()
+    private val thumbPool = Executors.newFixedThreadPool(3)
     private val prefs: SharedPreferences by lazy { getSharedPreferences("media_dl", Context.MODE_PRIVATE) }
     private var pendingDirResult: MethodChannel.Result? = null
     private var channel: MethodChannel? = null
@@ -115,7 +118,7 @@ class MainActivity : FlutterActivity() {
                         "getThumbnail" -> {
                             val uriStr = call.argument<String>("uri") ?: ""
                             val maxDim = call.argument<Int>("maxDim") ?: 480
-                            pool.execute {
+                            thumbPool.execute {
                                 try {
                                     val bytes = makeThumbnail(Uri.parse(uriStr), maxDim)
                                     runOnUiThread { result.success(bytes) }
@@ -441,24 +444,55 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun makeThumbnail(uri: Uri, maxDim: Int): ByteArray? {
-        try {
-            val mmr = MediaMetadataRetriever()
-            var isVideo = false
+        // 1) Android 10+ 优先用系统 MediaStore/SAF 缩略图缓存（快、省内存）
+        if (Build.VERSION.SDK_INT >= 29) {
             try {
-                mmr.setDataSource(this, uri)
-                isVideo = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
-            } catch (_: Exception) { } finally { try { mmr.release() } catch (_: Exception) {} }
-            val bmp: Bitmap = (if (isVideo) {
-                val mmr2 = MediaMetadataRetriever()
-                try { mmr2.setDataSource(this, uri); mmr2.getFrameAtTime(0) } finally { mmr2.release() }
-            } else {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-                var sample = 1
-                while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 2048 && sample < 32) sample *= 2
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-            }) ?: return null
+                val sysBmp = contentResolver.loadThumbnail(uri, Size(maxDim, maxDim), null)
+                if (sysBmp != null) {
+                    val baos = ByteArrayOutputStream()
+                    sysBmp.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+                    sysBmp.recycle()
+                    if (baos.size() > 0) return baos.toByteArray()
+                }
+            } catch (e: Exception) {
+                Log.w("MediaDLThumb", "loadThumbnail failed for $uri: ${e.message}")
+            }
+        }
+
+        // 2) 用文件描述符读取（绕过 scoped storage 对 content:// 路径的限制），优先抽视频首帧
+        try {
+            contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(pfd.fileDescriptor)
+                    val raw = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST)
+                    if (raw != null) {
+                        val scale = minOf(1f, maxDim.toFloat() / maxOf(raw.width, raw.height).coerceAtLeast(1))
+                        val w = (raw.width * scale).toInt().coerceAtLeast(1)
+                        val h = (raw.height * scale).toInt().coerceAtLeast(1)
+                        val scaled = if (w != raw.width || h != raw.height) Bitmap.createScaledBitmap(raw, w, h, true) else raw
+                        val baos = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                        scaled.recycle()
+                        if (baos.size() > 0) return baos.toByteArray()
+                    }
+                } catch (e: Exception) {
+                    Log.w("MediaDLThumb", "mmr fd decode failed for $uri: ${e.message}")
+                } finally { try { mmr.release() } catch (_: Exception) {} }
+            }
+        } catch (e: Exception) {
+            Log.w("MediaDLThumb", "openFileDescriptor failed for $uri: ${e.message}")
+        }
+
+        // 3) 普通图片降采样解码
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) { Log.w("MediaDLThumb", "decodeBounds failed for $uri"); return null }
+            var sample = 1
+            while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxDim * 2 && sample < 64) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
             val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
             val w = (bmp.width * scale).toInt().coerceAtLeast(1)
             val h = (bmp.height * scale).toInt().coerceAtLeast(1)
@@ -466,8 +500,11 @@ class MainActivity : FlutterActivity() {
             val baos = ByteArrayOutputStream()
             scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
             scaled.recycle()
-            return baos.toByteArray()
-        } catch (_: Exception) { return null }
+            baos.toByteArray()
+        } catch (e: Exception) {
+            Log.e("MediaDLThumb", "image decode failed for $uri: ${e.message}")
+            null
+        }
     }
 
     private fun convertVideoToGif(uri: Uri, startSec: Double, endSec: Double, fps: Int, width: Int, loop: Boolean, out: OutputStream, onProgress: (Int) -> Unit) {
