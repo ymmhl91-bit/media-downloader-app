@@ -28,9 +28,29 @@ jobs:
           cp pubspec.yaml /tmp/media_downloader_build/pubspec.yaml
           rm -rf /tmp/media_downloader_build/lib
           cp -R lib /tmp/media_downloader_build/lib
-      - name: Install dependencies
-        working-directory: /tmp/media_downloader_build
-        run: flutter pub get
+      - name: Configure Kotlin host and application signing
+        run: |
+          mkdir -p /tmp/media_downloader_build/android/app/src/main/kotlin/com/zaiens/mediadl
+          cp android/app/src/main/kotlin/com/zaiens/mediadl/MainActivity.kt /tmp/media_downloader_build/android/app/src/main/kotlin/com/zaiens/mediadl/MainActivity.kt
+          rm -f /tmp/media_downloader_build/android/app/src/main/java/com/zaiens/mediadl/MainActivity.java
+          cp app/keystore.jks /tmp/media_downloader_build/android/app/keystore.jks
+          cat >> /tmp/media_downloader_build/android/app/build.gradle <<'EOF'
+
+          android {
+              signingConfigs {
+                  release {
+                      storeFile file('keystore.jks')
+                      storePassword 'mediapass'
+                      keyAlias 'media'
+                      keyPassword 'mediapass'
+                  }
+              }
+              buildTypes {
+                  debug { signingConfig signingConfigs.release }
+                  release { signingConfig signingConfigs.release }
+              }
+          }
+          EOF
       - name: Build APK
         working-directory: /tmp/media_downloader_build
         run: flutter build apk --debug
