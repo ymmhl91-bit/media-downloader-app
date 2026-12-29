@@ -1,6 +1,8 @@
 package com.zaiens.mediadl;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
@@ -15,6 +17,7 @@ import android.provider.MediaStore;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -26,6 +29,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 
 public class DownloadedPage {
@@ -34,6 +38,9 @@ public class DownloadedPage {
     private LinearLayout listBox;
     private TextView dirLabel, countLabel;
     private Button filterAll, filterVideo, filterImage;
+    private Button selectBtn, deleteBtn, shareBtn;
+    private boolean manageMode = false;
+    private final Set<String> selectedUris = new java.util.HashSet<>();
     private int filterMode = 0; // 0 全部, 1 视频, 2 图片/GIF
     private final List<Entry> allEntries = new ArrayList<>();
 
@@ -73,7 +80,32 @@ public class DownloadedPage {
         Button refresh = outlineButton("刷新");
         refresh.setOnClickListener(v -> loadList());
         top.addView(refresh);
+        selectBtn = outlineButton("管理");
+        selectBtn.setOnClickListener(v -> toggleManageMode());
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        mlp.setMargins(dp(8), 0, 0, 0);
+        top.addView(selectBtn, mlp);
         root.addView(top);
+
+        LinearLayout manageBar = new LinearLayout(activity);
+        manageBar.setOrientation(LinearLayout.HORIZONTAL);
+        manageBar.setGravity(Gravity.CENTER_VERTICAL);
+        manageBar.setPadding(0, dp(4), 0, dp(6));
+        deleteBtn = outlineButton("删除所选");
+        deleteBtn.setTextColor(0xFFF87171);
+        deleteBtn.setVisibility(View.GONE);
+        deleteBtn.setOnClickListener(v -> confirmDeleteSelected());
+        manageBar.addView(deleteBtn);
+        shareBtn = outlineButton("分享所选");
+        shareBtn.setTextColor(0xFF60A5FA);
+        shareBtn.setVisibility(View.GONE);
+        shareBtn.setOnClickListener(v -> shareSelected());
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.setMargins(dp(8), 0, 0, 0);
+        manageBar.addView(shareBtn, slp);
+        root.addView(manageBar);
 
         dirLabel = new TextView(activity);
         dirLabel.setTextSize(12);
@@ -343,7 +375,22 @@ public class DownloadedPage {
             play.setOnClickListener(v -> openBuiltin(e));
             card.addView(play);
 
-            card.setOnClickListener(v -> openBuiltin(e));
+            if (manageMode) {
+                CheckBox check = new CheckBox(activity);
+                check.setChecked(selectedUris.contains(e.uriStr));
+                check.setOnCheckedChangeListener((button, checked) -> {
+                    if (checked) selectedUris.add(e.uriStr); else selectedUris.remove(e.uriStr);
+                    updateManageButtons();
+                });
+                card.addView(check, 0);
+            }
+
+            card.setOnClickListener(v -> {
+                if (manageMode) {
+                    if (selectedUris.contains(e.uriStr)) selectedUris.remove(e.uriStr); else selectedUris.add(e.uriStr);
+                    renderFiltered();
+                } else openBuiltin(e);
+            });
             card.setOnLongClickListener(v -> { openExternal(e); return true; });
 
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
@@ -401,6 +448,77 @@ public class DownloadedPage {
         }
     }
 
+    private void toggleManageMode() {
+        manageMode = !manageMode;
+        if (!manageMode) selectedUris.clear();
+        selectBtn.setText(manageMode ? "完成" : "管理");
+        deleteBtn.setVisibility(manageMode ? View.VISIBLE : View.GONE);
+        shareBtn.setVisibility(manageMode ? View.VISIBLE : View.GONE);
+        renderFiltered();
+        updateManageButtons();
+    }
+
+    private void updateManageButtons() {
+        if (deleteBtn != null) {
+            boolean has = !selectedUris.isEmpty();
+            deleteBtn.setEnabled(has);
+            shareBtn.setEnabled(has);
+            deleteBtn.setAlpha(has ? 1f : 0.45f);
+            shareBtn.setAlpha(has ? 1f : 0.45f);
+        }
+    }
+
+    private List<Entry> selectedEntries() {
+        List<Entry> result = new ArrayList<>();
+        for (Entry e : allEntries) if (selectedUris.contains(e.uriStr)) result.add(e);
+        return result;
+    }
+
+    private void confirmDeleteSelected() {
+        final List<Entry> selected = selectedEntries();
+        if (selected.isEmpty()) return;
+        new AlertDialog.Builder(activity)
+            .setTitle("删除文件")
+            .setMessage("确定删除选中的 " + selected.size() + " 个文件？删除后无法恢复。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除", (d, w) -> deleteEntries(selected))
+            .show();
+    }
+
+    private void deleteEntries(List<Entry> entries) {
+        int ok = 0;
+        for (Entry e : entries) {
+            try {
+                Uri uri = Uri.parse(e.uriStr);
+                boolean deleted;
+                if (uri.getScheme() != null && uri.getScheme().equals("file")) {
+                    deleted = new File(uri.getPath()).delete();
+                } else {
+                    deleted = DocumentsContract.deleteDocument(activity.getContentResolver(), uri);
+                }
+                if (deleted) ok++;
+            } catch (Exception ignored) { }
+        }
+        selectedUris.clear();
+        Toast.makeText(activity, "已删除 " + ok + " 个文件", Toast.LENGTH_SHORT).show();
+        loadList();
+    }
+
+    private void shareSelected() {
+        List<Entry> selected = selectedEntries();
+        if (selected.isEmpty()) return;
+        Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE);
+        send.setType("*/*");
+        ArrayList<Uri> uris = new ArrayList<>();
+        for (Entry e : selected) {
+            Uri uri = Uri.parse(e.uriStr);
+            uris.add(uri);
+        }
+        send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { activity.startActivity(Intent.createChooser(send, "分享文件")); }
+        catch (Exception e) { Toast.makeText(activity, "没有可用的分享应用", Toast.LENGTH_SHORT).show(); }
+    }
     private void openExternal(Entry e) {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW);
