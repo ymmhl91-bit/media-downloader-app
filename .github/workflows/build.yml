@@ -31,6 +31,8 @@ jobs:
       - name: Configure Kotlin host and application signing
         run: |
           mkdir -p /tmp/media_downloader_build/android/app/src/main/kotlin/com/zaiens/mediadl
+          mkdir -p /tmp/media_downloader_build/android/app/src/main/java/com/zaiens/mediadl
+          cp android/app/src/main/java/com/zaiens/mediadl/*.java /tmp/media_downloader_build/android/app/src/main/java/com/zaiens/mediadl/
           cp android/app/src/main/kotlin/com/zaiens/mediadl/MainActivity.kt /tmp/media_downloader_build/android/app/src/main/kotlin/com/zaiens/mediadl/MainActivity.kt
           cp android_manifest_android.xml /tmp/media_downloader_build/android/app/src/main/AndroidManifest.xml
           rm -f /tmp/media_downloader_build/android/app/src/main/java/com/zaiens/mediadl/MainActivity.java
@@ -52,6 +54,9 @@ jobs:
               }
           }
           EOF
+      - name: Static analysis
+        working-directory: /tmp/media_downloader_build
+        run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
       - name: Build APK
         working-directory: /tmp/media_downloader_build
         run: flutter build apk --release --target-platform android-arm64

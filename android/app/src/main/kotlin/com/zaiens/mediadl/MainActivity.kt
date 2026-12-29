@@ -8,6 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
 import android.net.ProxyInfo
 import android.net.Uri
@@ -88,6 +91,64 @@ class MainActivity : FlutterActivity() {
                             pool.execute {
                                 val items = queryDownloads()
                                 runOnUiThread { result.success(items) }
+                            }
+                        }
+                        "renameFile" -> {
+                            val uriStr = call.argument<String>("uri") ?: ""
+                            val newName = call.argument<String>("name") ?: ""
+                            pool.execute {
+                                try {
+                                    val uri = Uri.parse(uriStr)
+                                    val ok: Boolean = if (uri.scheme == "file") {
+                                        val f = File(uri.path ?: "")
+                                        val target = File(f.parentFile, newName)
+                                        f.renameTo(target)
+                                    } else {
+                                        DocumentsContract.renameDocument(contentResolver, uri, newName) != null
+                                    }
+                                    runOnUiThread { result.success(ok) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("RENAME_ERROR", e.message, null) }
+                                }
+                            }
+                        }
+                        "getThumbnail" -> {
+                            val uriStr = call.argument<String>("uri") ?: ""
+                            val maxDim = call.argument<Int>("maxDim") ?: 480
+                            pool.execute {
+                                try {
+                                    val bytes = makeThumbnail(Uri.parse(uriStr), maxDim)
+                                    runOnUiThread { result.success(bytes) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.success(null) }
+                                }
+                            }
+                        }
+                        "convertGif" -> {
+                            val uriStr = call.argument<String>("uri") ?: ""
+                            val outName = call.argument<String>("outName") ?: "output.gif"
+                            val startSec = (call.argument<Number>("startSec") ?: 0.0).toDouble()
+                            val endSec = (call.argument<Number>("endSec") ?: 0.0).toDouble()
+                            val fps = (call.argument<Number>("fps") ?: 10).toInt().coerceIn(1, 30)
+                            val width = (call.argument<Number>("width") ?: 360).toInt().coerceIn(64, 1080)
+                            val loop = call.argument<Boolean>("loop") ?: true
+                            pool.execute {
+                                try {
+                                    val uri = Uri.parse(uriStr)
+                                    val (targetUri, os) = openDownloadStream(outName)
+                                    try {
+                                        convertVideoToGif(uri, startSec, endSec, fps, width, loop, os) { pct ->
+                                            runOnUiThread { channel?.invokeMethod("onConvertProgress", mapOf("percent" to pct)) }
+                                        }
+                                        os.close()
+                                        runOnUiThread { result.success(mapOf("ok" to true, "uri" to targetUri.toString(), "name" to outName)) }
+                                    } catch (e: Exception) {
+                                        try { os.close(); contentResolver.delete(targetUri, null, null) } catch (_: Exception) {}
+                                        throw e
+                                    }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("CONVERT_ERROR", e.message, null) }
+                                }
                             }
                         }
                         "deleteDownloads" -> {
@@ -377,5 +438,72 @@ class MainActivity : FlutterActivity() {
     private fun isMedia(name: String, mime: String): Boolean {
         val n = name.lowercase()
         return mime.startsWith("image/") || mime.startsWith("video/") || n.endsWith(".mp4") || n.endsWith(".ts") || n.endsWith(".gif") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") || n.endsWith(".webp") || n.endsWith(".webm") || n.endsWith(".mov")
+    }
+
+    private fun makeThumbnail(uri: Uri, maxDim: Int): ByteArray? {
+        try {
+            val mmr = MediaMetadataRetriever()
+            var isVideo = false
+            try {
+                mmr.setDataSource(this, uri)
+                isVideo = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
+            } catch (_: Exception) { } finally { try { mmr.release() } catch (_: Exception) {} }
+            val bmp: Bitmap? = if (isVideo) {
+                val mmr2 = MediaMetadataRetriever()
+                try { mmr2.setDataSource(this, uri); mmr2.getFrameAtTime(0) } finally { mmr2.release() }
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 2048 && sample < 32) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            } ?: return null
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
+            val w = (bmp.width * scale).toInt().coerceAtLeast(1)
+            val h = (bmp.height * scale).toInt().coerceAtLeast(1)
+            val scaled = if (w != bmp.width || h != bmp.height) Bitmap.createScaledBitmap(bmp, w, h, true) else bmp
+            val baos = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+            scaled.recycle()
+            return baos.toByteArray()
+        } catch (_: Exception) { return null }
+    }
+
+    private fun convertVideoToGif(uri: Uri, startSec: Double, endSec: Double, fps: Int, width: Int, loop: Boolean, out: OutputStream, onProgress: (Int) -> Unit) {
+        val mmr = MediaMetadataRetriever()
+        var enc: GifEncoder? = null
+        try {
+            mmr.setDataSource(this, uri)
+            val durMs = (mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 5000L).coerceAtLeast(500L)
+            val startMs = (startSec.coerceAtLeast(0.0) * 1000).toLong().coerceIn(0, durMs - 1)
+            var endMs = if (endSec > 0) (endSec * 1000).toLong().coerceAtMost(durMs) else durMs
+            if (endMs <= startMs) endMs = (startMs + 1500).coerceAtMost(durMs)
+            val stepMs = (1000.0 / fps).toLong().coerceAtLeast(20L)
+            val times = ArrayList<Long>()
+            var t = startMs
+            while (t < endMs && times.size < 300) { times.add(t); t += stepMs }
+            if (times.isEmpty()) throw Exception("所选时间段内没有可提取的画面")
+            val stepDur = if (times.size > 1) (times.last() - times.first()) / (times.size - 1) else stepMs
+            val delayCs = (stepDur / 10.0).toInt().coerceAtLeast(2)
+            for (i in times.indices) {
+                onProgress(i * 100 / times.size)
+                val frame = mmr.getFrameAtTime(times[i] * 1000L, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
+                val outW = width.coerceAtLeast(16)
+                val outH = (((frame.height * (outW.toFloat() / frame.width))).toInt() / 2 * 2).coerceAtLeast(16)
+                val scaled = Bitmap.createScaledBitmap(frame, outW, outH, true)
+                if (scaled != frame) frame.recycle()
+                if (enc == null) enc = GifEncoder(out, scaled.width, scaled.height, delayCs, loop)
+                enc!!.addFrame(scaled)
+                scaled.recycle()
+            }
+            val encoder = enc ?: throw Exception("未能解码出任何视频帧")
+            encoder.finish()
+            out.flush()
+            onProgress(100)
+        } finally {
+            try { mmr.release() } catch (_: Exception) {}
+            try { out.flush() } catch (_: Exception) {}
+        }
     }
 }

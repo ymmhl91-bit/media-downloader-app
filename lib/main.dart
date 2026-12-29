@@ -60,12 +60,19 @@ class HomeShell extends StatefulWidget {
 }
 class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int index = 0;
+  bool floatingNav = false;
   final downloadKey = GlobalKey<_DownloadPageState>();
   final downloadedKey = GlobalKey<_DownloadedPageState>();
   String lastAutoClip = '';
 
   @override
-  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) setState(() => floatingNav = prefs.getBool('floating_nav') ?? false);
+    });
+  }
   @override
   void dispose() { WidgetsBinding.instance.removeObserver(this); super.dispose(); }
 
@@ -91,24 +98,59 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  void onNavChanged(bool v) {
+    setState(() => floatingNav = v);
+    SharedPreferences.getInstance().then((p) => p.setBool('floating_nav', v));
+  }
+
+  Widget buildBar() {
+    final destinations = [
+      NavigationDestination(icon: Icon(Icons.download_outlined), selectedIcon: Icon(Icons.download), label: '下载'),
+      NavigationDestination(icon: Icon(Icons.folder_outlined), selectedIcon: Icon(Icons.folder), label: '已下载'),
+      NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: '设置'),
+    ];
+    if (floatingNav) {
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+          child: Material(
+            elevation: 14,
+            shadowColor: Colors.black54,
+            color: const Color(0xEE1A2232),
+            borderRadius: BorderRadius.circular(28),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(28),
+              child: NavigationBar(
+                backgroundColor: Colors.transparent,
+                elevation: 0,
+                height: 64,
+                selectedIndex: index,
+                onDestinationSelected: (v) => setState(() => index = v),
+                destinations: destinations,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return NavigationBar(selectedIndex: index, onDestinationSelected: (v) => setState(() => index = v), destinations: destinations);
+  }
+
   @override
   Widget build(BuildContext context) {
     final pages = [
       DownloadPage(key: downloadKey, onClearClipboard: () => lastAutoClip = ''),
       DownloadedPage(key: downloadedKey),
-      SettingsPage(onAutoClipboardEnabled: checkAutoClipboard),
+      SettingsPage(
+        onAutoClipboardEnabled: checkAutoClipboard,
+        floatingNav: floatingNav,
+        onFloatingNavChanged: onNavChanged,
+      ),
     ];
     return Scaffold(
+      extendBody: floatingNav,
       body: SafeArea(child: IndexedStack(index: index, children: pages)),
-      bottomNavigationBar: NavigationBar(selectedIndex: index, onDestinationSelected: (v) {
-        setState(() => index = v);
-        if (v == 1) downloadedKey.currentState?.loadFiles();
-        if (v == 0) checkAutoClipboard();
-      }, destinations: const [
-        NavigationDestination(icon: Icon(Icons.download), label: '下载'),
-        NavigationDestination(icon: Icon(Icons.folder), label: '已下载'),
-        NavigationDestination(icon: Icon(Icons.settings), label: '设置'),
-      ]),
+      bottomNavigationBar: buildBar(),
     );
   }
 }
@@ -403,19 +445,51 @@ class ThumbView extends StatelessWidget {
   }
 }
 
-class DownloadedPage extends StatefulWidget { const DownloadedPage({super.key}); @override State<DownloadedPage> createState() => _DownloadedPageState(); }
+class DownloadedPage extends StatefulWidget {
+  const DownloadedPage({super.key});
+  @override State<DownloadedPage> createState() => _DownloadedPageState();
+}
 class _DownloadedPageState extends State<DownloadedPage> {
   bool manage = false;
+  bool gridMode = false;
+  bool showArchive = false;
   int filter = 0;
   final selected = <String>{};
   List<DownloadedEntry> entries = [];
   bool loading = false;
   String dirLabel = '系统「下载」(Download)';
+  double convertPct = -1;
+  String convertStage = '';
+  final _convertProgressNotifier = ValueNotifier<List<dynamic>>([0.0, '准备中…']);
 
-  @override void initState() { super.initState(); loadFiles(); }
+  @override void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((p) { if (mounted) setState(() => gridMode = p.getBool('downloaded_grid') ?? false); });
+    channel.setMethodCallHandler(_onNativeCall);
+    loadFiles();
+  }
+  @override void dispose() { channel.setMethodCallHandler(null); super.dispose(); }
+
+  Future<dynamic> _onNativeCall(MethodCall call) async {
+    if (call.method == 'onConvertProgress') {
+      final args = call.arguments as Map;
+      if (mounted) setState(() { convertPct = (args['percent'] as num).toDouble(); convertStage = '编码 ${convertPct.round()}%'; _convertProgressNotifier.value = [convertPct, convertStage]; });
+    }
+  }
+
+  List<String> get archivedUris {
+    return List<String>.from(sharedArchivedCache);
+  }
+  static List<String> sharedArchivedCache = [];
+
+  Future<void> loadArchived() async {
+    final p = await SharedPreferences.getInstance();
+    sharedArchivedCache = p.getStringList('archived_uris') ?? [];
+  }
 
   Future<void> loadFiles() async {
     if (!mounted) return;
+    await loadArchived();
     setState(() => loading = true);
     try {
       final list = await channel.invokeMethod<List>('listDownloads');
@@ -430,64 +504,276 @@ class _DownloadedPageState extends State<DownloadedPage> {
     } catch (_) { if (mounted) setState(() => loading = false); }
   }
 
-  List<DownloadedEntry> get shown => entries.where((e) => filter == 0 || (filter == 1 && e.isVideo) || (filter == 2 && !e.isVideo)).toList();
+  List<DownloadedEntry> get shown {
+    final base = entries.where((e) => filter == 0 || (filter == 1 && e.isVideo) || (filter == 2 && !e.isVideo));
+    if (showArchive) return base.where((e) => archivedUris.contains(e.uri)).toList();
+    return base.where((e) => !archivedUris.contains(e.uri)).toList();
+  }
+
+  Future<void> setGrid(bool v) async {
+    setState(() => gridMode = v);
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('downloaded_grid', v);
+  }
 
   String fmtSize(int s) => s > 1048576 ? '${(s / 1048576).toStringAsFixed(1)} MB' : '${(s / 1024).toStringAsFixed(0)} KB';
+  void snack(String m) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m))); }
+
+  Future<void> deleteOne(DownloadedEntry e) async {
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(title: const Text('删除文件'), content: Text('确定删除 ${e.name} 吗？删除后无法恢复。'), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')), TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('删除', style: TextStyle(color: Colors.redAccent)))]));
+    if (ok != true) return;
+    await channel.invokeMethod('deleteDownloads', {'uris': [e.uri]});
+    await loadFiles();
+    snack('已删除');
+  }
+
+  Future<void> renameOne(DownloadedEntry e) async {
+    final ctrl = TextEditingController(text: e.name);
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(title: const Text('重命名文件'), content: TextField(controller: ctrl, autofocus: true, decoration: const InputDecoration(border: OutlineInputBorder(), labelText: '新文件名（保留扩展名）')), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')), TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('确定'))]));
+    if (ok != true) return;
+    final name = ctrl.text.trim();
+    if (name.isEmpty || name == e.name) return;
+    final done = await channel.invokeMethod<bool>('renameFile', {'uri': e.uri, 'name': name});
+    await loadFiles();
+    snack(done == true ? '已改名为 $name' : '改名失败：系统或目录不支持');
+  }
+
+  Future<void> archiveOne(DownloadedEntry e) async {
+    final list = List<String>.from(archivedUris);
+    if (list.contains(e.uri)) { list.remove(e.uri); snack('已恢复显示'); } else { list.add(e.uri); snack('已归档（点右上角归档箱恢复）'); }
+    final p = await SharedPreferences.getInstance();
+    await p.setStringList('archived_uris', list);
+    setState(() { sharedArchivedCache = list; selected.clear(); });
+  }
+
+  Future<void> showTools(DownloadedEntry e) async {
+    final isArchived = archivedUris.contains(e.uri);
+    await showModalBottomSheet(context: context, builder: (c) => SafeArea(child: Wrap(children: [
+      ListTile(leading: const Icon(Icons.visibility), title: const Text('预览'), onTap: () { Navigator.pop(c); openEntry(e); }),
+      ListTile(leading: const Icon(Icons.drive_file_rename_outline), title: const Text('改名'), onTap: () { Navigator.pop(c); renameOne(e); }),
+      ListTile(leading: Icon(isArchived ? Icons.unarchive : Icons.archive), title: Text(isArchived ? '恢复（取消归档）' : '归档'), subtitle: isArchived ? null : const Text('从列表隐藏，可在归档箱中恢复'), onTap: () { Navigator.pop(c); archiveOne(e); }),
+      if (e.isVideo) ListTile(leading: const Icon(Icons.transform), title: const Text('转换'), subtitle: const Text('支持转为 GIF 动图'), onTap: () { Navigator.pop(c); openConvertDialog(e); }),
+      ListTile(leading: const Icon(Icons.delete, color: Colors.redAccent), title: const Text('删除', style: TextStyle(color: Colors.redAccent)), onTap: () { Navigator.pop(c); deleteOne(e); }),
+    ])));
+  }
+
+  void openEntry(DownloadedEntry e) async {
+    if (e.isVideo || e.isGif) {
+      await channel.invokeMethod('openFile', {'uri': e.uri});
+      return;
+    }
+    showDialog(context: context, builder: (_) => Dialog(child: Column(mainAxisSize: MainAxisSize.min, children: [
+      Flexible(child: LocalThumb(uri: e.uri, maxDim: 1400, fit: BoxFit.contain)),
+      Padding(padding: const EdgeInsets.all(8), child: Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
+    ])));
+  }
+
+  Future<void> openConvertDialog(DownloadedEntry e) async {
+    await showModalBottomSheet(context: context, isScrollControlled: true, builder: (c) {
+      return SafeArea(child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.of(c).viewInsets.bottom, left: 16, right: 16, top: 12), child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('格式转换', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 4),
+        Text('源文件：${e.name}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        const SizedBox(height: 10),
+        ListTile(leading: const Icon(Icons.gif_box), title: const Text('转换为 GIF 动图'), subtitle: const Text('本地抽帧 + 自适应调色板编码，无需联网'), trailing: const Icon(Icons.chevron_right), onTap: () { Navigator.pop(c); openGifParams(e); }),
+        ListTile(leading: const Icon(Icons.more_horiz), title: const Text('更多格式（后续更新）'), enabled: false),
+        const SizedBox(height: 12),
+      ])));
+    });
+  }
+
+  Future<void> openGifParams(DownloadedEntry e) async {
+    final startCtrl = TextEditingController(text: '0');
+    final endCtrl = TextEditingController(text: '0');
+    final fpsCtrl = TextEditingController(text: '10');
+    final widthCtrl = TextEditingController(text: '360');
+    bool loop = true;
+    await showDialog(context: context, builder: (c) => StatefulBuilder(builder: (c, setD) => AlertDialog(
+      title: const Text('GIF 转换参数'),
+      content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('结束秒数填 0 表示到视频末尾，最多前 20 秒。', style: TextStyle(fontSize: 12, color: Colors.grey)),
+        const SizedBox(height: 10),
+        Row(children: [Expanded(child: TextField(controller: startCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '开始(秒)', border: OutlineInputBorder(), isDense: true))), const SizedBox(width: 8), Expanded(child: TextField(controller: endCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '结束(秒,0=末尾)', border: OutlineInputBorder(), isDense: true)))]),
+        const SizedBox(height: 8),
+        Row(children: [Expanded(child: TextField(controller: fpsCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '帧率 1-30', border: OutlineInputBorder(), isDense: true))), const SizedBox(width: 8), Expanded(child: TextField(controller: widthCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '宽度 px', border: OutlineInputBorder(), isDense: true)))]),
+        SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('无限循环'), value: loop, onChanged: (v) => setD(() => loop = v)),
+      ])),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(c), child: const Text('取消')),
+        TextButton(onPressed: () {
+          Navigator.pop(c);
+          runGifConvert(e, startSec: 0, endSec: 20, fps: 10, width: 360, loop: true);
+        }, child: const Text('⚡ 一键转换')),
+        FilledButton(onPressed: () {
+          final s = double.tryParse(startCtrl.text.trim()) ?? 0;
+          final en = double.tryParse(endCtrl.text.trim()) ?? 0;
+          final f = int.tryParse(fpsCtrl.text.trim()) ?? 10;
+          final w = int.tryParse(widthCtrl.text.trim()) ?? 360;
+          Navigator.pop(c);
+          runGifConvert(e, startSec: s, endSec: en, fps: f, width: w, loop: loop);
+        }, child: const Text('自定义转换')),
+      ],
+    )));
+  }
+
+  Future<void> runGifConvert(DownloadedEntry e, {required double startSec, required double endSec, required int fps, required int width, required bool loop}) async {
+    final base = e.name.contains('.') ? e.name.substring(0, e.name.lastIndexOf('.')) : e.name;
+    final outName = '${base}_${DateTime.now().millisecondsSinceEpoch % 100000}.gif';
+    setState(() { convertPct = 0; convertStage = '准备中…'; });
+    showDialog(context: context, barrierDismissible: false, builder: (_) => _ConvertProgressDialog(pctListenable: _convertProgressNotifier));
+    try {
+      final res = await channel.invokeMethod<Map>('convertGif', {
+        'uri': e.uri, 'outName': outName, 'startSec': startSec, 'endSec': endSec, 'fps': fps, 'width': width, 'loop': loop,
+      });
+      if (mounted) Navigator.pop(context);
+      setState(() { convertPct = -1; convertStage = ''; });
+      await loadFiles();
+      snack('转换完成，已保存 $outName');
+    } catch (err) {
+      if (mounted) Navigator.pop(context);
+      setState(() { convertPct = -1; convertStage = ''; });
+      snack('转换失败：$err');
+    }
+  }
+
+  Widget itemMenuBtn(DownloadedEntry e) => IconButton(icon: const Icon(Icons.more_vert, size: 20), tooltip: '工具', onPressed: () => showTools(e));
+
+  Widget buildListTile(DownloadedEntry e) {
+    return Card(color: const Color(0xFF151C28), margin: const EdgeInsets.only(bottom: 8), child: InkWell(
+      onTap: () { if (manage) { toggleSel(e); } else { openEntry(e); } },
+      child: Padding(padding: const EdgeInsets.all(8), child: Row(children: [
+        if (manage) Checkbox(value: selected.contains(e.uri), onChanged: (_) => toggleSel(e)),
+        ClipRRect(borderRadius: BorderRadius.circular(8), child: SizedBox(width: 68, height: 68, child: LocalThumb(uri: e.uri, maxDim: 200, isVideo: e.isVideo, fit: BoxFit.cover))) ,
+        const SizedBox(width: 10),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(e.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+          const SizedBox(height: 4),
+          Row(children: [Icon(e.isVideo ? Icons.movie : Icons.image, size: 14, color: Colors.grey), const SizedBox(width: 4), Text(fmtSize(e.size), style: const TextStyle(fontSize: 11, color: Colors.grey))]),
+        ])),
+        itemMenuBtn(e),
+      ])),
+    ));
+  }
+
+  Widget buildGridTile(DownloadedEntry e) {
+    return Card(color: const Color(0xFF151C28), clipBehavior: Clip.antiAlias, child: InkWell(
+      onTap: () { if (manage) { toggleSel(e); } else { openEntry(e); } },
+      child: Stack(children: [
+        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Expanded(child: Stack(fit: StackFit.expand, children: [
+            LocalThumb(uri: e.uri, maxDim: 360, isVideo: e.isVideo, fit: BoxFit.cover),
+            if (e.isVideo) const Center(child: Icon(Icons.play_circle_fill, color: Colors.white70, size: 36)),
+          ])),
+          Padding(padding: const EdgeInsets.fromLTRB(8, 6, 8, 8), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+            Text(fmtSize(e.size), style: const TextStyle(fontSize: 10, color: Colors.grey)),
+          ])),
+        ]),
+        if (manage) Positioned(top: 4, left: 4, child: Container(color: Colors.black45, child: Checkbox(value: selected.contains(e.uri), onChanged: (_) => toggleSel(e)))),
+        Positioned(top: 0, right: 0, child: Container(decoration: const BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.only(bottomLeft: Radius.circular(10))), child: itemMenuBtn(e))),
+      ]),
+    ));
+  }
+
+  void toggleSel(DownloadedEntry e) => setState(() { if (selected.contains(e.uri)) { selected.remove(e.uri); } else { selected.add(e.uri); } });
 
   Future<void> deleteSelected() async {
-    final confirm = await showDialog<bool>(context: context, builder: (c) => AlertDialog(title: const Text('删除文件'), content: Text('确定删除选中的 ${selected.length} 个文件吗？'), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')), TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('删除'))]));
-    if (confirm != true) return;
-    final n = await channel.invokeMethod<int>('deleteDownloads', {'uris': selected.toList()});
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(title: const Text('批量删除'), content: Text('确定删除选中的 ${selected.length} 个文件吗？'), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')), TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('删除'))]));
+    if (ok != true) return;
+    await channel.invokeMethod('deleteDownloads', {'uris': selected.toList()});
     selected.clear();
     setState(() => manage = false);
     await loadFiles();
-    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已删除 $n 个文件')));
   }
 
-  @override Widget build(BuildContext context) => Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    Row(children: [
-      Expanded(child: Text('已下载', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold))),
-      IconButton(onPressed: loadFiles, icon: const Icon(Icons.refresh)),
-      TextButton(onPressed: () => setState(() { manage = !manage; if (!manage) selected.clear(); }), child: Text(manage ? '完成' : '管理')),
-    ]),
-    Text('当前目录：$dirLabel', style: const TextStyle(fontSize: 12, color: Colors.grey)),
-    const SizedBox(height: 8),
-    Row(children: [
-      ChoiceChip(label: const Text('全部'), selected: filter == 0, onSelected: (_) => setState(() => filter = 0)),
-      const SizedBox(width: 6),
-      ChoiceChip(label: const Text('视频'), selected: filter == 1, onSelected: (_) => setState(() => filter = 1)),
-      const SizedBox(width: 6),
-      ChoiceChip(label: const Text('图片/GIF'), selected: filter == 2, onSelected: (_) => setState(() => filter = 2)),
-    ]),
-    if (manage)
-      Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [
-        Text('已选 ${selected.length} 项', style: const TextStyle(fontSize: 12)),
-        const Spacer(),
-        TextButton(onPressed: selected.isEmpty ? null : () async { await channel.invokeMethod('shareFiles', {'uris': selected.toList()}); }, child: const Text('分享')),
-        TextButton(onPressed: selected.isEmpty ? null : deleteSelected, child: const Text('删除', style: TextStyle(color: Colors.redAccent))),
-      ])),
-    const SizedBox(height: 8),
-    Expanded(child: loading
-        ? const Center(child: CircularProgressIndicator())
-        : shown.isEmpty ? const Center(child: Text('暂无媒体文件', style: TextStyle(color: Colors.grey))) : RefreshIndicator(
-            onRefresh: loadFiles,
-            child: ListView.builder(itemCount: shown.length, itemBuilder: (_, i) {
-              final e = shown[i];
-              return Card(color: const Color(0xFF151C28), margin: const EdgeInsets.only(bottom: 8), child: ListTile(
-                leading: manage ? Checkbox(value: selected.contains(e.uri), onChanged: (_) => setState(() { if (selected.contains(e.uri)) { selected.remove(e.uri); } else { selected.add(e.uri); } })) : Icon(e.isVideo ? Icons.movie : (e.isGif ? Icons.gif : Icons.image)),
-                title: Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
-                subtitle: Text(fmtSize(e.size), style: const TextStyle(fontSize: 11)),
-                onTap: () { if (manage) { setState(() { if (selected.contains(e.uri)) { selected.remove(e.uri); } else { selected.add(e.uri); } }); } else { channel.invokeMethod('openFile', {'uri': e.uri}); } },
-                onLongPress: () => channel.invokeMethod('openFile', {'uri': e.uri}),
-              ));
-            }),
-          )),
-  ]));
+  @override Widget build(BuildContext context) {
+    final list = shown;
+    return Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Row(children: [
+        Expanded(child: Text(showArchive ? '归档箱' : '已下载', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold))),
+        IconButton(
+          tooltip: showArchive ? '返回已下载列表' : '归档箱（恢复已隐藏文件）',
+          onPressed: () => setState(() { showArchive = !showArchive; manage = false; selected.clear(); }),
+          icon: Icon(showArchive ? Icons.unarchive : Icons.archive_outlined, color: showArchive ? Colors.amberAccent : null),
+        ),
+        IconButton(tooltip: gridMode ? '切换为列表布局' : '切换为双列网格布局', onPressed: () => setGrid(!gridMode), icon: Icon(gridMode ? Icons.view_list : Icons.grid_view)),
+        IconButton(onPressed: loadFiles, icon: const Icon(Icons.refresh)),
+        TextButton(onPressed: () => setState(() { manage = !manage; if (!manage) selected.clear(); }), child: Text(manage ? '完成' : '管理')),
+      ]),
+      Text('当前目录：$dirLabel  ·  ${list.length} 个文件', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+      const SizedBox(height: 8),
+      Row(children: [
+        ChoiceChip(label: const Text('全部'), selected: filter == 0, onSelected: (_) => setState(() => filter = 0)),
+        const SizedBox(width: 6),
+        ChoiceChip(label: const Text('视频'), selected: filter == 1, onSelected: (_) => setState(() => filter = 1)),
+        const SizedBox(width: 6),
+        ChoiceChip(label: const Text('图片/GIF'), selected: filter == 2, onSelected: (_) => setState(() => filter = 2)),
+      ]),
+      if (manage)
+        Padding(padding: const EdgeInsets.only(top: 4), child: Row(children: [
+          Text('已选 ${selected.length} 项', style: const TextStyle(fontSize: 12)),
+          const Spacer(),
+          TextButton(onPressed: selected.isEmpty ? null : () => channel.invokeMethod('shareFiles', {'uris': selected.toList()}), child: const Text('分享')),
+          TextButton(onPressed: selected.isEmpty ? null : deleteSelected, child: const Text('删除', style: TextStyle(color: Colors.redAccent))),
+        ])),
+      const SizedBox(height: 6),
+      Expanded(child: loading
+          ? const Center(child: CircularProgressIndicator())
+          : list.isEmpty ? Center(child: Text(showArchive ? '归档箱为空' : '暂无媒体文件', style: const TextStyle(color: Colors.grey)))
+          : RefreshIndicator(
+              onRefresh: loadFiles,
+              child: gridMode
+                  ? GridView.builder(
+                      padding: EdgeInsets.only(bottom: 96),
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 0.78),
+                      itemCount: list.length,
+                      itemBuilder: (_, i) => buildGridTile(list[i]),
+                    )
+                  : ListView.builder(
+                      padding: EdgeInsets.only(bottom: 96),
+                      itemCount: list.length,
+                      itemBuilder: (_, i) => buildListTile(list[i]),
+                    ),
+            )),
+    ]));
+  }
+}
+
+class LocalThumb extends StatefulWidget {
+  const LocalThumb({super.key, required this.uri, this.maxDim = 320, this.isVideo = false, this.fit = BoxFit.cover});
+  final String uri;
+  final int maxDim;
+  final bool isVideo;
+  final BoxFit fit;
+  @override State<LocalThumb> createState() => _LocalThumbState();
+}
+class _LocalThumbState extends State<LocalThumb> {
+  late Future<Uint8List?> fut;
+  static final cache = <String, Uint8List?>{};
+  @override void initState() { super.initState(); fut = load(); }
+  @override void didUpdateWidget(covariant LocalThumb old) { super.didUpdateWidget(old); if (old.uri != widget.uri) fut = load(); }
+  Future<Uint8List?> load() async {
+    final key = '${widget.uri}_${widget.maxDim}';
+    if (cache.containsKey(key)) return cache[key];
+    try {
+      final b = await channel.invokeMethod<Uint8List>('getThumbnail', {'uri': widget.uri, 'maxDim': widget.maxDim});
+      cache[key] = b;
+      return b;
+    } catch (_) { return null; }
+  }
+  @override Widget build(BuildContext context) => FutureBuilder<Uint8List?>(future: fut, builder: (_, snap) {
+    if (snap.hasData && snap.data != null) return Image.memory(snap.data!, fit: widget.fit, gaplessPlayback: true, errorBuilder: (_, __, ___) => placeholder());
+    return placeholder();
+  });
+  Widget placeholder() => Container(color: const Color(0xFF1E293B), alignment: Alignment.center, child: Icon(widget.isVideo ? Icons.movie : Icons.image, color: Colors.grey));
 }
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, this.onAutoClipboardEnabled});
+  const SettingsPage({super.key, this.onAutoClipboardEnabled, this.floatingNav = false, this.onFloatingNavChanged});
   final VoidCallback? onAutoClipboardEnabled;
+  final bool floatingNav;
+  final ValueChanged<bool>? onFloatingNavChanged;
   @override State<SettingsPage> createState() => _SettingsPageState();
 }
 class _SettingsPageState extends State<SettingsPage> {
@@ -544,6 +830,28 @@ class _SettingsPageState extends State<SettingsPage> {
       },
     )),
     const SizedBox(height: 12),
-    const Card(child: ListTile(title: Text('关于'), subtitle: Text('媒体下载器 v1.3.0\nFlutter UI + Kotlin 原生桥接'))),
+    Card(child: SwitchListTile(title: const Text('悬浮底栏效果'), subtitle: const Text('底部导航变为圆角悬浮样式'), value: widget.floatingNav, onChanged: (v) => widget.onFloatingNavChanged?.call(v))),
+    const SizedBox(height: 12),
+    const Card(child: ListTile(title: Text('关于'), subtitle: Text('媒体下载器 v1.4.0\nFlutter UI + Kotlin 原生桥接'))),
   ]);
+}
+
+
+class _ConvertProgressDialog extends StatelessWidget {
+  const _ConvertProgressDialog({required this.pctListenable});
+  final ValueNotifier<List<dynamic>> pctListenable;
+  @override Widget build(BuildContext context) => ValueListenableBuilder<List<dynamic>>(
+    valueListenable: pctListenable,
+    builder: (_, v, __) {
+      final pct = (v[0] as num).toDouble();
+      return AlertDialog(
+        title: const Text('正在转换格式'),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(v[1].toString()),
+          const SizedBox(height: 12),
+          LinearProgressIndicator(value: pct >= 0 ? pct / 100 : null),
+        ]),
+      );
+    },
+  );
 }
