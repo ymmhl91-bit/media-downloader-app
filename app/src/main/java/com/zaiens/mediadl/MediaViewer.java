@@ -248,7 +248,9 @@ public class MediaViewer {
             return;
         }
         dialog.show();
-        videoView.start();
+        // 仅在 OnPreparedListener 中开始播放。这里提前调用 start() 会在部分
+        // Android/厂商播放器上与异步 setVideoURI 竞争，导致本地 MP4 被误报为解码失败。
+        videoView.requestFocus();
     }
 
     /** 图片缩放查看器（双指缩放、单指拖动、双击放大/还原）。 */
