@@ -114,7 +114,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 }
 
 List<String> extractUrls(String text) {
-  final matches = RegExp('https?://[^\\s<>，。、"\\']+', caseSensitive: false).allMatches(text).map((m) => m.group(0)!).toList();
+  final matches = RegExp(r'https?://[^\s<>]+').allMatches(text).map((m) => m.group(0)!).toList();
   final out = <String>[];
   for (final u in matches) {
     if (!out.contains(u)) out.add(u);
