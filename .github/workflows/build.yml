@@ -17,14 +17,20 @@ jobs:
           flutter-version: '3.24.3'
           channel: stable
           cache: true
-      - name: Prepare Flutter Android project
-        run: flutter create --platforms=android --org com.zaiens --project-name mediadl .
-          sed -i 's/applicationId = "com.zaiens.mediadl"/applicationId = "com.zaiens.mediadl"/' android/app/build.gradle.kts
-          sed -i 's/namespace = "com.zaiens.mediadl"/namespace = "com.zaiens.mediadl"/' android/app/build.gradle.kts
+      - name: Create Flutter Android project
+        run: |
+          mkdir -p /tmp/media_downloader_build
+          cp pubspec.yaml /tmp/media_downloader_build/pubspec.yaml
+          cp -R lib /tmp/media_downloader_build/lib
+          flutter create --platforms=android --org com.zaiens --project-name mediadl /tmp/media_downloader_build
+      - name: Install dependencies
+        working-directory: /tmp/media_downloader_build
+        run: flutter pub get
       - name: Build APK
+        working-directory: /tmp/media_downloader_build
         run: flutter build apk --debug
       - name: Rename APK
-        run: cp build/app/outputs/flutter-apk/app-debug.apk media-downloader-app-debug.apk
+        run: cp /tmp/media_downloader_build/build/app/outputs/flutter-apk/app-debug.apk media-downloader-app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: media-downloader-app-debug
