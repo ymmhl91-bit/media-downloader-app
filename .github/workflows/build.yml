@@ -53,9 +53,9 @@ jobs:
           EOF
       - name: Build APK
         working-directory: /tmp/media_downloader_build
-        run: flutter build apk --debug
+        run: flutter build apk --release --target-platform android-arm64
       - name: Rename APK
-        run: cp /tmp/media_downloader_build/build/app/outputs/flutter-apk/app-debug.apk media-downloader-app-debug.apk
+        run: cp /tmp/media_downloader_build/build/app/outputs/flutter-apk/app-release.apk media-downloader-app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: media-downloader-app-debug
