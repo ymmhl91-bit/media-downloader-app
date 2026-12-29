@@ -448,7 +448,7 @@ class MainActivity : FlutterActivity() {
                 mmr.setDataSource(this, uri)
                 isVideo = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
             } catch (_: Exception) { } finally { try { mmr.release() } catch (_: Exception) {} }
-            val bmp: Bitmap? = if (isVideo) {
+            val bmp: Bitmap = (if (isVideo) {
                 val mmr2 = MediaMetadataRetriever()
                 try { mmr2.setDataSource(this, uri); mmr2.getFrameAtTime(0) } finally { mmr2.release() }
             } else {
@@ -458,7 +458,7 @@ class MainActivity : FlutterActivity() {
                 while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > 2048 && sample < 32) sample *= 2
                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
                 contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-            } ?: return null
+            }) ?: return null
             val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
             val w = (bmp.width * scale).toInt().coerceAtLeast(1)
             val h = (bmp.height * scale).toInt().coerceAtLeast(1)

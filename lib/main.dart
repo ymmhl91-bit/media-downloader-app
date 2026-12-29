@@ -623,7 +623,7 @@ class _DownloadedPageState extends State<DownloadedPage> {
     setState(() { convertPct = 0; convertStage = '准备中…'; });
     showDialog(context: context, barrierDismissible: false, builder: (_) => _ConvertProgressDialog(pctListenable: _convertProgressNotifier));
     try {
-      final res = await channel.invokeMethod<Map>('convertGif', {
+      await channel.invokeMethod<Map>('convertGif', {
         'uri': e.uri, 'outName': outName, 'startSec': startSec, 'endSec': endSec, 'fps': fps, 'width': width, 'loop': loop,
       });
       if (mounted) Navigator.pop(context);
