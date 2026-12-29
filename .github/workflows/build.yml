@@ -32,6 +32,7 @@ jobs:
         run: |
           mkdir -p /tmp/media_downloader_build/android/app/src/main/kotlin/com/zaiens/mediadl
           cp android/app/src/main/kotlin/com/zaiens/mediadl/MainActivity.kt /tmp/media_downloader_build/android/app/src/main/kotlin/com/zaiens/mediadl/MainActivity.kt
+          cp android_manifest_android.xml /tmp/media_downloader_build/android/app/src/main/AndroidManifest.xml
           rm -f /tmp/media_downloader_build/android/app/src/main/java/com/zaiens/mediadl/MainActivity.java
           cp app/keystore.jks /tmp/media_downloader_build/android/app/keystore.jks
           cat >> /tmp/media_downloader_build/android/app/build.gradle <<'EOF'

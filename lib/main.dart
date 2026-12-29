@@ -1,10 +1,47 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:http/http.dart' as http;
+import 'package:url_launcher/url_launcher.dart';
 
 void main() => runApp(const MediaDownloaderApp());
+
+const channel = MethodChannel('com.zaiens.mediadl/native');
+final thumbCache = <String, Uint8List>{};
+
+Future<Uint8List> nativeGetBytes(String url) async {
+  final res = await channel.invokeMethod<Uint8List>('httpGet', {'url': url});
+  if (res == null) throw Exception('响应为空');
+  return res;
+}
+
+class MediaItem {
+  MediaItem({required this.url, required this.type, required this.thumb, required this.title});
+  final String url;
+  final String type; // image, gif, video
+  final String thumb;
+  final String title;
+  String status = '待下载';
+  String? localUri;
+  bool downloading = false;
+
+  bool get isVideo => type == 'video' || url.contains('playlist.m3u8');
+  String get typeLabel => type == 'video' ? '视频' : (type == 'gif' ? 'GIF' : '图片');
+}
+
+class DownloadedEntry {
+  DownloadedEntry(this.map);
+  final Map map;
+  String get name => map['name']?.toString() ?? '';
+  String get uri => map['uri']?.toString() ?? '';
+  String get mime => map['mime']?.toString() ?? '';
+  int get size => (map['size'] is num) ? (map['size'] as num).toInt() : 0;
+  bool get isVideo => mime.startsWith('video/') || RegExp(r'\.(mp4|ts|mov|webm)$', caseSensitive: false).hasMatch(name);
+  bool get isGif => name.toLowerCase().endsWith('.gif');
+}
 
 class MediaDownloaderApp extends StatelessWidget {
   const MediaDownloaderApp({super.key});
@@ -12,7 +49,7 @@ class MediaDownloaderApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: '媒体下载器',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.indigo, brightness: Brightness.dark),
+    theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xFF6366F1), brightness: Brightness.dark, scaffoldBackgroundColor: const Color(0xFF0B0F17)),
     home: const HomeShell(),
   );
 }
@@ -21,73 +58,492 @@ class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
   @override State<HomeShell> createState() => _HomeShellState();
 }
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int index = 0;
-  final pages = const [DownloadPage(), DownloadedPage(), SettingsPage()];
+  final downloadKey = GlobalKey<_DownloadPageState>();
+  final downloadedKey = GlobalKey<_DownloadedPageState>();
+  String lastAutoClip = '';
+
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(child: pages[index]),
-    bottomNavigationBar: NavigationBar(selectedIndex: index, onDestinationSelected: (v) => setState(() => index = v), destinations: const [
-      NavigationDestination(icon: Icon(Icons.download), label: '下载'),
-      NavigationDestination(icon: Icon(Icons.folder), label: '已下载'),
-      NavigationDestination(icon: Icon(Icons.settings), label: '设置'),
-    ]),
-  );
+  void initState() { super.initState(); WidgetsBinding.instance.addObserver(this); }
+  @override
+  void dispose() { WidgetsBinding.instance.removeObserver(this); super.dispose(); }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) checkAutoClipboard();
+  }
+
+  Future<void> checkAutoClipboard() async {
+    final p = await SharedPreferences.getInstance();
+    if (!(p.getBool('auto_clipboard') ?? false)) return;
+    await Future.delayed(const Duration(milliseconds: 300));
+    try {
+      final text = (await channel.invokeMethod<String>('readClipboard'))?.trim() ?? '';
+      if (text.isEmpty || text == lastAutoClip) return;
+      final urls = extractUrls(text);
+      if (urls.isNotEmpty) {
+        lastAutoClip = text;
+        setState(() => index = 0);
+        downloadKey.currentState?.setInputText(text);
+        unawaited(downloadKey.currentState?.parseUrls() ?? Future.value());
+      }
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = [
+      DownloadPage(key: downloadKey, onClearClipboard: () => lastAutoClip = ''),
+      DownloadedPage(key: downloadedKey),
+      SettingsPage(onAutoClipboardEnabled: checkAutoClipboard),
+    ];
+    return Scaffold(
+      body: SafeArea(child: IndexedStack(index: index, children: pages)),
+      bottomNavigationBar: NavigationBar(selectedIndex: index, onDestinationSelected: (v) {
+        setState(() => index = v);
+        if (v == 1) downloadedKey.currentState?.loadFiles();
+        if (v == 0) checkAutoClipboard();
+      }, destinations: const [
+        NavigationDestination(icon: Icon(Icons.download), label: '下载'),
+        NavigationDestination(icon: Icon(Icons.folder), label: '已下载'),
+        NavigationDestination(icon: Icon(Icons.settings), label: '设置'),
+      ]),
+    );
+  }
+}
+
+List<String> extractUrls(String text) {
+  final matches = RegExp('https?://[^\\s<>，。、"\\']+', caseSensitive: false).allMatches(text).map((m) => m.group(0)!).toList();
+  final out = <String>[];
+  for (final u in matches) {
+    if (!out.contains(u)) out.add(u);
+  }
+  return out;
+}
+
+Future<List<MediaItem>> parseMediaUrl(String url) async {
+  final out = <MediaItem>[];
+  final tw = RegExp(r'(?:twitter\.com|x\.com)/([^/]+)/status/(\d+)').firstMatch(url);
+  if (tw != null) {
+    final user = tw.group(1), id = tw.group(2);
+    final apis = [
+      'https://api.fxtwitter.com/$user/status/$id',
+      'https://api.fxtwitter.com/i/status/$id',
+      'https://api.vxtwitter.com/$user/status/$id',
+    ];
+    Map? tweet;
+    Object? lastError;
+    for (final api in apis) {
+      try {
+        final bytes = await nativeGetBytes(api);
+        final json = jsonDecode(utf8.decode(bytes)) as Map;
+        if (json['tweet'] is Map) { tweet = json['tweet'] as Map; break; }
+      } catch (e) { lastError = e; }
+    }
+    if (tweet == null) throw Exception('Twitter 解析失败，请检查网络或代理（$lastError）');
+    final title = tweet['text']?.toString() ?? '';
+    void collect(Map? media) {
+      if (media == null) return;
+      final all = media['all'];
+      if (all is List) {
+        for (final m in all) {
+          if (m is! Map) continue;
+          var u = (m['url'] ?? m['media_url_https'] ?? '').toString();
+          if (u.isEmpty) continue;
+          u = u.replaceAll('name=small', 'name=large').replaceAll('name=medium', 'name=large');
+          var type = m['type']?.toString() ?? 'photo';
+          type = type == 'video' ? 'video' : (type == 'gif' ? 'gif' : 'image');
+          var thumb = m['thumbnail_url']?.toString() ?? '';
+          if (thumb.isEmpty && type == 'image') thumb = u;
+          out.add(MediaItem(url: u, type: type, thumb: thumb, title: title.isEmpty ? u : title));
+        }
+      }
+    }
+    collect(tweet['media'] as Map?);
+    final quote = tweet['quote'];
+    if (quote is Map) collect(quote['media'] as Map?);
+    if (out.isEmpty) throw Exception('该推文未解析到媒体内容');
+    return out;
+  }
+
+  if (url.contains('bsky.app') || url.contains('bsky.social')) {
+    final m = RegExp(r'/profile/([^/]+)/post/(\w+)').firstMatch(url);
+    if (m != null) {
+      final handle = m.group(1)!, rkey = m.group(2)!;
+      final rj = await nativeGetBytes('https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=$handle');
+      final did = (jsonDecode(utf8.decode(rj)) as Map)['did']?.toString() ?? '';
+      final uri = Uri.encodeComponent('at://$did/app.bsky.feed.post/$rkey');
+      final pj = await nativeGetBytes('https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts?uris=$uri');
+      final posts = (jsonDecode(utf8.decode(pj)) as Map)['posts'] as List?;
+      if (posts != null && posts.isNotEmpty) {
+        final post = posts.first as Map;
+        final rec = post['record'] as Map?;
+        final title = rec?['text']?.toString() ?? url;
+        final emb = (rec?['embed'] ?? post['embed']) as Map?;
+        final et = emb?['\$type']?.toString() ?? '';
+        if (et.contains('images')) {
+          for (final im in (emb!['images'] as List? ?? [])) {
+            if (im is Map) {
+              final img = (im['fullsize'] ?? im['thumb'])?.toString();
+              if (img != null && img.isNotEmpty) {
+                out.add(MediaItem(url: img, type: 'image', thumb: (im['thumb'] ?? img).toString(), title: title));
+              }
+            }
+          }
+        } else if (et.contains('video')) {
+          final pl = emb?['playlist']?.toString() ?? '';
+          final th = emb?['thumbnail']?.toString() ?? '';
+          if (pl.isNotEmpty) out.add(MediaItem(url: pl, type: 'video', thumb: th, title: title));
+        }
+      }
+      if (out.isNotEmpty) return out;
+      throw Exception('Bluesky 未解析到媒体');
+    }
+  }
+
+  if (RegExp(r'\.(gif|jpe?g|png|webp|mp4)(\?.*)?$', caseSensitive: false).hasMatch(url)) {
+    final isGif = RegExp(r'\.gif(\?|$)', caseSensitive: false).hasMatch(url);
+    final isVid = RegExp(r'\.mp4(\?|$)', caseSensitive: false).hasMatch(url);
+    return [MediaItem(url: url, type: isGif ? 'gif' : (isVid ? 'video' : 'image'), thumb: url, title: url)];
+  }
+  throw Exception('不支持的链接格式');
 }
 
 class DownloadPage extends StatefulWidget {
-  const DownloadPage({super.key});
+  const DownloadPage({super.key, this.onClearClipboard});
+  final VoidCallback? onClearClipboard;
   @override State<DownloadPage> createState() => _DownloadPageState();
 }
 class _DownloadPageState extends State<DownloadPage> {
   final controller = TextEditingController();
   final items = <MediaItem>[];
+  final selected = <int>{};
+  bool manage = false;
   bool busy = false;
-  Future<void> parse() async {
-    final urls = controller.text.split(RegExp(r'[\s,，]+')).where((e) => e.startsWith('http')).toSet();
-    if (urls.isEmpty) return;
-    setState(() => busy = true);
-    for (final url in urls) {
-      items.add(MediaItem(url: url, title: url, state: '待下载'));
-    }
-    setState(() => busy = false);
+  String logText = '';
+
+  List<String> get recognized => extractUrls(controller.text);
+
+  void setInputText(String text) {
+    controller.text = text;
+    controller.selection = TextSelection.collapsed(offset: text.length);
+    if (mounted) setState(() {});
   }
-  Future<void> download(MediaItem item) async {
-    setState(() => item.state = '下载中');
+
+  Future<void> paste() async {
     try {
-      final response = await http.get(Uri.parse(item.url));
-      if (response.statusCode != 200) throw Exception('HTTP ${response.statusCode}');
-      final dir = Directory('/sdcard/Download');
-      if (!await dir.exists()) await dir.create(recursive: true);
-      final name = 'media_${DateTime.now().millisecondsSinceEpoch}.bin';
-      await File('${dir.path}/$name').writeAsBytes(response.bodyBytes);
-      setState(() { item.state = '已完成'; item.localPath = '${dir.path}/$name'; });
-    } catch (_) { setState(() => item.state = '失败'); }
+      final text = await channel.invokeMethod<String>('readClipboard') ?? '';
+      if (text.trim().isEmpty) { toast('剪切板为空'); return; }
+      final cur = controller.text.trimRight();
+      setInputText(cur.isEmpty ? text : '$cur\n$text');
+      toast('已粘贴');
+    } catch (_) { toast('读取剪切板失败'); }
   }
-  @override Widget build(BuildContext context) => Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    Text('媒体下载器', style: Theme.of(context).textTheme.headlineMedium),
-    const SizedBox(height: 16),
-    TextField(controller: controller, maxLines: 5, decoration: const InputDecoration(labelText: '粘贴媒体链接', hintText: '支持多个链接，每行一个', border: OutlineInputBorder())),
-    const SizedBox(height: 12),
-    Row(children: [Expanded(child: FilledButton.icon(onPressed: busy ? null : parse, icon: const Icon(Icons.search), label: const Text('解析链接'))), const SizedBox(width: 8), OutlinedButton(onPressed: () => controller.clear(), child: const Text('清空'))]),
-    const SizedBox(height: 16),
-    Expanded(child: items.isEmpty ? const Center(child: Text('暂无解析结果')) : ListView.builder(itemCount: items.length, itemBuilder: (_, i) { final item = items[i]; return Card(child: ListTile(title: Text(item.title, maxLines: 2, overflow: TextOverflow.ellipsis), subtitle: Text(item.state), trailing: item.state == '待下载' ? IconButton(icon: const Icon(Icons.download), onPressed: () => download(item)) : null)); })),
+
+  Future<void> clearAll() async {
+    controller.clear();
+    lastClipReset();
+    try { await channel.invokeMethod('clearClipboard'); } catch (_) {}
+    setState(() {});
+    toast('已清空输入框和剪切板');
+  }
+  void lastClipReset() => widget.onClearClipboard?.call();
+
+  void toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
+  }
+
+  Future<void> parseUrls() async {
+    final urls = recognized;
+    if (urls.isEmpty) { toast('请先输入链接'); return; }
+    if (busy) return;
+    setState(() { busy = true; items.clear(); selected.clear(); manage = false; logText = '正在解析 ${urls.length} 个链接…'; });
+    final result = <MediaItem>[];
+    final errs = <String>[];
+    await Future.wait(urls.map((u) async {
+      try { result.addAll(await parseMediaUrl(u)); }
+      catch (e) { errs.add('$u：$e'); }
+    }));
+    // 去重 URL
+    final seen = <String>{};
+    final unique = result.where((e) => seen.add(e.url)).toList();
+    if (!mounted) return;
+    setState(() {
+      items.addAll(unique);
+      busy = false;
+      logText = errs.isEmpty ? '解析完成：${unique.length} 个媒体' : '${errs.length} 条失败：${errs.first}';
+    });
+  }
+
+  String nameOf(MediaItem it) {
+    final clean = it.url.split('?').first;
+    var fn = clean.split('/').last;
+    if (it.url.contains('m3u8')) fn = '$fn.ts';
+    else if (!fn.contains('.')) fn = '$fn${it.isVideo ? '.mp4' : '.jpg'}';
+    return '${DateTime.now().millisecondsSinceEpoch % 100000}_${it.title.hashCode.abs() % 10000}_$fn'.replaceAll(RegExp(r'[^a-zA-Z0-9_.-]'), '_');
+  }
+
+  Future<void> downloadOne(int index) async {
+    final it = items[index];
+    if (it.downloading) return;
+    setState(() { it.downloading = true; it.status = '下载中…'; });
+    try {
+      final res = await channel.invokeMethod<Map>('download', {'url': it.url, 'name': nameOf(it)});
+      if (!mounted) return;
+      setState(() { it.status = '已完成'; it.localUri = res?['uri']?.toString(); it.downloading = false; });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { it.status = '下载失败'; it.downloading = false; });
+      toast('下载失败：$e');
+    }
+  }
+
+  Future<void> downloadBatch() async {
+    final targets = manage ? selected.toList() : List.generate(items.length, (i) => i);
+    if (targets.isEmpty) { toast('没有选中的媒体'); return; }
+    for (final i in targets) {
+      await downloadOne(i);
+    }
+  }
+
+  void previewItem(MediaItem it) async {
+    if (it.isVideo) {
+      final ok = await launchUrl(Uri.parse(it.url), mode: LaunchMode.externalApplication);
+      if (!ok) toast('无法打开视频预览，建议先下载');
+      return;
+    }
+    showDialog(context: context, builder: (_) => Dialog(child: SizedBox(width: double.infinity, child: Column(mainAxisSize: MainAxisSize.min, children: [
+      Flexible(child: FutureBuilder<Uint8List>(
+        future: thumbCache[it.url] != null ? Future.value(thumbCache[it.url]) : nativeGetBytes(it.url).then((b) { thumbCache[it.url] = b; return b; }),
+        builder: (_, snap) => snap.hasData ? InteractiveViewer(child: Image.memory(snap.data!)) : const Padding(padding: EdgeInsets.all(40), child: CircularProgressIndicator()),
+      )),
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('关闭')),
+    ]))));
+  }
+
+  void itemMenu(int i) {
+    showModalBottomSheet(context: context, builder: (c) => Wrap(children: [
+      ListTile(leading: const Icon(Icons.play_circle), title: const Text('预览'), onTap: () { Navigator.pop(c); previewItem(items[i]); }),
+      ListTile(leading: const Icon(Icons.download), title: const Text('下载此媒体'), onTap: () { Navigator.pop(c); downloadOne(i); }),
+      ListTile(leading: const Icon(Icons.copy), title: const Text('复制链接'), onTap: () { Navigator.pop(c); Clipboard.setData(ClipboardData(text: items[i].url)); toast('已复制'); }),
+      ListTile(leading: const Icon(Icons.delete), title: const Text('移除'), onTap: () { Navigator.pop(c); setState(() { items.removeAt(i); selected.clear(); }); }),
+    ]));
+  }
+
+  @override Widget build(BuildContext context) => Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 0), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    Row(children: [
+      Expanded(child: Text('媒体下载器', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold))),
+      TextButton.icon(onPressed: paste, icon: const Icon(Icons.content_paste, size: 18), label: const Text('粘贴')),
+      TextButton(onPressed: clearAll, child: const Text('全删')),
+    ]),
+    const SizedBox(height: 8),
+    TextField(controller: controller, maxLines: 4, onChanged: (_) => setState(() {}), decoration: const InputDecoration(labelText: '粘贴媒体链接', hintText: '支持 Twitter/X、Bluesky、图片/GIF 直链，可多行粘贴', border: OutlineInputBorder(), isDense: true)),
+    const SizedBox(height: 8),
+    Row(children: [
+      Text('已识别 ${recognized.length} 个链接', style: const TextStyle(color: Colors.grey, fontSize: 12)),
+      const Spacer(),
+      FilledButton.icon(onPressed: busy ? null : parseUrls, icon: const Icon(Icons.search, size: 18), label: const Text('解析链接')),
+      const SizedBox(width: 8),
+      ElevatedButton.icon(
+        onPressed: items.isEmpty ? null : downloadBatch,
+        icon: const Icon(Icons.download, size: 18),
+        label: Text(manage ? '下载所选(${selected.length})' : '下载'),
+      ),
+    ]),
+    if (busy) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
+    if (logText.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(logText, style: TextStyle(fontSize: 12, color: logText.contains('失败') ? Colors.orangeAccent : Colors.greenAccent))),
+    if (items.isNotEmpty)
+      Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [
+        TextButton(onPressed: () => setState(() { manage = !manage; if (!manage) selected.clear(); }), child: Text(manage ? '完成' : '多选')),
+        if (manage) ...[
+          TextButton(onPressed: () => setState(() { selected.clear(); selected.addAll(List.generate(items.length, (i) => i)); }), child: const Text('全选')),
+          TextButton(onPressed: () => setState(() { final s = <int>{}; for (var i = 0; i < items.length; i++) { if (!selected.contains(i)) s.add(i); } selected..clear()..addAll(s); }), child: const Text('反选')),
+          TextButton(onPressed: selected.isEmpty ? null : () => setState(() { items.removeWhere((it) => selected.contains(items.indexOf(it))); selected.clear(); }), child: const Text('移除所选')),
+        ]
+      ])),
+    const SizedBox(height: 4),
+    Expanded(child: items.isEmpty
+        ? const Center(child: Text('解析后显示媒体预览卡片', style: TextStyle(color: Colors.grey)))
+        : ListView.builder(itemCount: items.length, itemBuilder: (_, i) {
+            final it = items[i];
+            return Card(color: const Color(0xFF151C28), margin: const EdgeInsets.only(bottom: 10), child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () { if (manage) { setState(() { if (selected.contains(i)) { selected.remove(i); } else { selected.add(i); } }); } else { previewItem(it); } },
+              onLongPress: () => itemMenu(i),
+              child: Padding(padding: const EdgeInsets.all(10), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (manage) Checkbox(value: selected.contains(i), onChanged: (_) => setState(() { if (selected.contains(i)) { selected.remove(i); } else { selected.add(i); } })),
+                ClipRRect(borderRadius: BorderRadius.circular(8), child: SizedBox(width: 76, height: 76, child: ThumbView(url: it.thumb))),
+                const SizedBox(width: 10),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [Chip(label: Text(it.typeLabel, style: const TextStyle(fontSize: 11)), visualDensity: VisualDensity.compact, padding: EdgeInsets.zero, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap), const SizedBox(width: 8), Expanded(child: Text(it.status, style: TextStyle(fontSize: 12, color: it.status == '已完成' ? Colors.greenAccent : (it.status.contains('失败') ? Colors.redAccent : Colors.grey))))]),
+                  Text(it.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                  if (it.downloading) const Padding(padding: EdgeInsets.only(top: 6), child: LinearProgressIndicator()),
+                ])),
+                IconButton(onPressed: it.downloading ? null : () => downloadOne(i), icon: Icon(it.status == '已完成' ? Icons.check_circle : Icons.download, color: it.status == '已完成' ? Colors.greenAccent : Colors.lightBlueAccent)),
+              ])),
+            ));
+          })),
   ]));
+}
+
+class ThumbView extends StatelessWidget {
+  const ThumbView({super.key, required this.url});
+  final String url;
+  @override Widget build(BuildContext context) {
+    if (url.isEmpty) return Container(color: const Color(0xFF1E293B), child: const Icon(Icons.image, color: Colors.grey));
+    return FutureBuilder<Uint8List>(
+      future: thumbCache[url] != null ? Future.value(thumbCache[url]) : nativeGetBytes(url).then((b) { thumbCache[url] = b; return b; }),
+      builder: (_, snap) {
+        if (snap.hasData) return Image.memory(snap.data!, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image));
+        return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+      },
+    );
+  }
 }
 
 class DownloadedPage extends StatefulWidget { const DownloadedPage({super.key}); @override State<DownloadedPage> createState() => _DownloadedPageState(); }
 class _DownloadedPageState extends State<DownloadedPage> {
-  bool manage = false; final selected = <String>{};
+  bool manage = false;
+  int filter = 0;
+  final selected = <String>{};
+  List<DownloadedEntry> entries = [];
+  bool loading = false;
+  String dirLabel = '系统「下载」(Download)';
+
+  @override void initState() { super.initState(); loadFiles(); }
+
+  Future<void> loadFiles() async {
+    if (!mounted) return;
+    setState(() => loading = true);
+    try {
+      final list = await channel.invokeMethod<List>('listDownloads');
+      final prefs = await SharedPreferences.getInstance();
+      final tree = prefs.getString('download_tree_uri') ?? '';
+      if (!mounted) return;
+      setState(() {
+        entries = (list ?? []).map((e) => DownloadedEntry(Map<String, dynamic>.from(e as Map))).toList();
+        dirLabel = tree.isEmpty ? '系统「下载」(Download)' : '自定义目录';
+        loading = false;
+      });
+    } catch (_) { if (mounted) setState(() => loading = false); }
+  }
+
+  List<DownloadedEntry> get shown => entries.where((e) => filter == 0 || (filter == 1 && e.isVideo) || (filter == 2 && !e.isVideo)).toList();
+
+  String fmtSize(int s) => s > 1048576 ? '${(s / 1048576).toStringAsFixed(1)} MB' : '${(s / 1024).toStringAsFixed(0)} KB';
+
+  Future<void> deleteSelected() async {
+    final confirm = await showDialog<bool>(context: context, builder: (c) => AlertDialog(title: const Text('删除文件'), content: Text('确定删除选中的 ${selected.length} 个文件吗？'), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')), TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('删除'))]));
+    if (confirm != true) return;
+    final n = await channel.invokeMethod<int>('deleteDownloads', {'uris': selected.toList()});
+    selected.clear();
+    setState(() => manage = false);
+    await loadFiles();
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('已删除 $n 个文件')));
+  }
+
   @override Widget build(BuildContext context) => Padding(padding: const EdgeInsets.all(16), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('已下载', style: Theme.of(context).textTheme.headlineMedium), TextButton(onPressed: () => setState(() { manage = !manage; if (!manage) selected.clear(); }), child: Text(manage ? '完成' : '管理'))]),
-    if (manage) Row(children: [Text('已选 ${selected.length} 个'), const Spacer(), TextButton(onPressed: () => setState(() => selected.clear()), child: const Text('清空选择')), TextButton(onPressed: selected.isEmpty ? null : () => setState(() => selected.clear()), child: const Text('删除'))]),
-    const Expanded(child: Center(child: Text('下载完成的文件会显示在这里'))),
+    Row(children: [
+      Expanded(child: Text('已下载', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold))),
+      IconButton(onPressed: loadFiles, icon: const Icon(Icons.refresh)),
+      TextButton(onPressed: () => setState(() { manage = !manage; if (!manage) selected.clear(); }), child: Text(manage ? '完成' : '管理')),
+    ]),
+    Text('当前目录：$dirLabel', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+    const SizedBox(height: 8),
+    Row(children: [
+      ChoiceChip(label: const Text('全部'), selected: filter == 0, onSelected: (_) => setState(() => filter = 0)),
+      const SizedBox(width: 6),
+      ChoiceChip(label: const Text('视频'), selected: filter == 1, onSelected: (_) => setState(() => filter = 1)),
+      const SizedBox(width: 6),
+      ChoiceChip(label: const Text('图片/GIF'), selected: filter == 2, onSelected: (_) => setState(() => filter = 2)),
+    ]),
+    if (manage)
+      Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [
+        Text('已选 ${selected.length} 项', style: const TextStyle(fontSize: 12)),
+        const Spacer(),
+        TextButton(onPressed: selected.isEmpty ? null : () async { await channel.invokeMethod('shareFiles', {'uris': selected.toList()}); }, child: const Text('分享')),
+        TextButton(onPressed: selected.isEmpty ? null : deleteSelected, child: const Text('删除', style: TextStyle(color: Colors.redAccent))),
+      ])),
+    const SizedBox(height: 8),
+    Expanded(child: loading
+        ? const Center(child: CircularProgressIndicator())
+        : shown.isEmpty ? const Center(child: Text('暂无媒体文件', style: TextStyle(color: Colors.grey))) : RefreshIndicator(
+            onRefresh: loadFiles,
+            child: ListView.builder(itemCount: shown.length, itemBuilder: (_, i) {
+              final e = shown[i];
+              return Card(color: const Color(0xFF151C28), margin: const EdgeInsets.only(bottom: 8), child: ListTile(
+                leading: manage ? Checkbox(value: selected.contains(e.uri), onChanged: (_) => setState(() { if (selected.contains(e.uri)) { selected.remove(e.uri); } else { selected.add(e.uri); } })) : Icon(e.isVideo ? Icons.movie : (e.isGif ? Icons.gif : Icons.image)),
+                title: Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
+                subtitle: Text(fmtSize(e.size), style: const TextStyle(fontSize: 11)),
+                onTap: () { if (manage) { setState(() { if (selected.contains(e.uri)) { selected.remove(e.uri); } else { selected.add(e.uri); } }); } else { channel.invokeMethod('openFile', {'uri': e.uri}); } },
+                onLongPress: () => channel.invokeMethod('openFile', {'uri': e.uri}),
+              ));
+            }),
+          )),
   ]));
 }
 
-class SettingsPage extends StatefulWidget { const SettingsPage({super.key}); @override State<SettingsPage> createState() => _SettingsPageState(); }
-class _SettingsPageState extends State<SettingsPage> { bool autoClipboard = false; final proxy = TextEditingController();
-  @override void initState() { super.initState(); SharedPreferences.getInstance().then((p) { if (mounted) setState(() { autoClipboard = p.getBool('auto_clipboard') ?? false; proxy.text = p.getString('proxy_url') ?? ''; }); }); }
-  @override Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [Text('设置', style: Theme.of(context).textTheme.headlineMedium), const SizedBox(height: 16), SwitchListTile(title: const Text('自动检测剪贴板'), subtitle: const Text('打开应用时自动识别链接'), value: autoClipboard, onChanged: (v) async { final p = await SharedPreferences.getInstance(); await p.setBool('auto_clipboard', v); setState(() => autoClipboard = v); }), TextField(controller: proxy, decoration: const InputDecoration(labelText: 'HTTP/SOCKS 代理地址', border: OutlineInputBorder()), onChanged: (v) async => (await SharedPreferences.getInstance()).setString('proxy_url', v)), const SizedBox(height: 24), const ListTile(title: Text('关于'), subtitle: Text('媒体下载器 Flutter + Kotlin 重写版'))]); }
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({super.key, this.onAutoClipboardEnabled});
+  final VoidCallback? onAutoClipboardEnabled;
+  @override State<SettingsPage> createState() => _SettingsPageState();
+}
+class _SettingsPageState extends State<SettingsPage> {
+  bool autoClipboard = false;
+  final proxy = TextEditingController();
+  String dirInfo = '系统「下载」(Download)';
 
-class MediaItem { MediaItem({required this.url, required this.title, required this.state}); final String url; final String title; String state; String? localPath; }
+  @override void initState() {
+    super.initState();
+    SharedPreferences.getInstance().then((p) { if (mounted) setState(() { autoClipboard = p.getBool('auto_clipboard') ?? false; proxy.text = p.getString('proxy_url') ?? ''; if ((p.getString('download_tree_uri') ?? '').isNotEmpty) dirInfo = '已选择自定义 SAF 目录'; }); });
+  }
+
+  @override Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [
+    Text('设置', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
+    const SizedBox(height: 16),
+    Card(child: SwitchListTile(
+      title: const Text('自动检测剪贴板'),
+      subtitle: const Text('开启后回到本应用时自动读取剪贴板并解析链接。\n说明：Android 10+ 只允许前台应用读取剪贴板，无需额外危险权限弹窗，但系统可能显示“应用读取了剪贴板”提示。'),
+      value: autoClipboard,
+      onChanged: (v) async {
+        final p = await SharedPreferences.getInstance();
+        await p.setBool('auto_clipboard', v);
+        setState(() => autoClipboard = v);
+        if (v) {
+          try {
+            final clip = await channel.invokeMethod<String>('readClipboard') ?? '';
+            if (clip.trim().isNotEmpty && mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('剪贴板读取正常，回到下载页自动解析')));
+              widget.onAutoClipboardEnabled?.call();
+            }
+          } catch (e) {
+            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('剪贴板读取失败：$e')));
+          }
+        }
+      },
+    )),
+    const SizedBox(height: 12),
+    Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('网络代理（可选）', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      TextField(controller: proxy, decoration: const InputDecoration(hintText: '例如 127.0.0.1:7890 或 http://... / socks5://...', border: OutlineInputBorder(), isDense: true), onChanged: (v) async => (await SharedPreferences.getInstance()).setString('proxy_url', v.trim())),
+    ]))),
+    const SizedBox(height: 12),
+    Card(child: ListTile(
+      leading: const Icon(Icons.folder_open),
+      title: const Text('下载保存目录'),
+      subtitle: Text(dirInfo),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        try {
+          final res = await channel.invokeMethod<Map>('pickDirectory');
+          if (res != null && mounted) setState(() => dirInfo = res['label']?.toString() ?? '自定义目录');
+        } catch (_) {}
+      },
+    )),
+    const SizedBox(height: 12),
+    const Card(child: ListTile(title: Text('关于'), subtitle: Text('媒体下载器 v1.3.0\nFlutter UI + Kotlin 原生桥接'))),
+  ]);
+}

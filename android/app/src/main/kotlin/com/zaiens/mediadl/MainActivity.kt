@@ -1,20 +1,381 @@
 package com.zaiens.mediadl
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.database.Cursor
+import android.net.ConnectivityManager
+import android.net.ProxyInfo
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URI
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Executors
+import javax.net.ssl.HttpsURLConnection
 
 class MainActivity : FlutterActivity() {
-    private val channel = "com.zaiens.mediadl/native"
+    private val channelName = "com.zaiens.mediadl/native"
+    private val pool = Executors.newCachedThreadPool()
+    private val prefs: SharedPreferences by lazy { getSharedPreferences("media_dl", Context.MODE_PRIVATE) }
+    private var pendingDirResult: MethodChannel.Result? = null
+    private var channel: MethodChannel? = null
+
+    companion object {
+        const val REQ_PICK_DIR = 4812
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         flutterEngine?.dartExecutor?.binaryMessenger?.let { messenger ->
-            MethodChannel(messenger, channel).setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "platformInfo" -> result.success(mapOf("sdk" to android.os.Build.VERSION.SDK_INT, "package" to packageName))
-                    else -> result.notImplemented()
+            MethodChannel(messenger, channelName).also { ch ->
+                channel = ch
+                ch.setMethodCallHandler { call, result ->
+                    when (call.method) {
+                        "httpGet" -> {
+                            val url = call.argument<String>("url") ?: ""
+                            pool.execute {
+                                try {
+                                    val bytes = httpGetBytes(url)
+                                    runOnUiThread { result.success(bytes) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("HTTP_ERROR", e.message, null) }
+                                }
+                            }
+                        }
+                        "download" -> {
+                            val url = call.argument<String>("url") ?: ""
+                            val name = call.argument<String>("name") ?: defaultName(url)
+                            pool.execute {
+                                try {
+                                    val uriStr = saveMedia(url, name)
+                                    runOnUiThread { result.success(mapOf("ok" to true, "uri" to uriStr, "name" to name)) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("DOWNLOAD_ERROR", e.message, null) }
+                                }
+                            }
+                        }
+                        "readClipboard" -> {
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = cm.primaryClip
+                            val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).coerceToText(this)?.toString() ?: "" else ""
+                            result.success(text)
+                        }
+                        "clearClipboard" -> {
+                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("clear", ""))
+                            result.success(true)
+                        }
+                        "listDownloads" -> {
+                            pool.execute {
+                                val items = queryDownloads()
+                                runOnUiThread { result.success(items) }
+                            }
+                        }
+                        "deleteDownloads" -> {
+                            val uris = call.argument<List<String>>("uris") ?: emptyList()
+                            pool.execute {
+                                var count = 0
+                                for (u in uris) {
+                                    try {
+                                        val uri = Uri.parse(u)
+                                        if (uri.scheme == "file") {
+                                            if (File(uri.path ?: "").delete()) count++
+                                        } else {
+                                            count += contentResolver.delete(uri, null, null)
+                                        }
+                                    } catch (_: Exception) { }
+                                }
+                                runOnUiThread { result.success(count) }
+                            }
+                        }
+                        "openFile" -> {
+                            val uriStr = call.argument<String>("uri") ?: ""
+                            try {
+                                val uri = Uri.parse(uriStr)
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, contentResolver.getType(uri) ?: "*/*")
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                startActivity(Intent.createChooser(intent, "打开方式"))
+                                result.success(true)
+                            } catch (e: Exception) { result.error("OPEN_ERROR", e.message, null) }
+                        }
+                        "shareFiles" -> {
+                            val uris = call.argument<List<String>>("uris") ?: emptyList()
+                            try {
+                                val parts = ArrayList<Uri>(uris.map { Uri.parse(it) })
+                                val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                    type = "*/*"
+                                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, parts)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                startActivity(Intent.createChooser(intent, "分享文件"))
+                                result.success(true)
+                            } catch (e: Exception) { result.error("SHARE_ERROR", e.message, null) }
+                        }
+                        "pickDirectory" -> {
+                            pendingDirResult?.error("CANCELLED", "已有目录选择进行中", null)
+                            pendingDirResult = result
+                            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                            startActivityForResult(intent, REQ_PICK_DIR)
+                        }
+                        else -> result.notImplemented()
+                    }
                 }
             }
         }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_DIR) {
+            val r = pendingDirResult
+            pendingDirResult = null
+            val uri = data?.data
+            if (resultCode == Activity.RESULT_OK && uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                } catch (_: Exception) { }
+                prefs.edit().putString("download_tree_uri", uri.toString()).apply()
+                r?.success(mapOf("uri" to uri.toString(), "label" to uri.lastPathSegment))
+            } else {
+                r?.success(null)
+            }
+        }
+    }
+
+    private fun proxy(): Proxy? {
+        val cfg = prefs.getString("proxy_url", "")?.trim().orEmpty()
+        if (cfg.isNotEmpty()) {
+            try {
+                val s = if (cfg.contains("://")) cfg else "http://$cfg"
+                val u = URI(s)
+                val host = u.host
+                val port = u.port
+                if (host != null && port > 0) {
+                    val scheme = (u.scheme ?: "").lowercase()
+                    return Proxy(if (scheme.startsWith("socks")) Proxy.Type.SOCKS else Proxy.Type.HTTP, InetSocketAddress(host, port))
+                }
+            } catch (_: Exception) { }
+        }
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val pi: ProxyInfo? = cm.defaultProxy
+            if (pi != null && pi.host != null) return Proxy(Proxy.Type.HTTP, InetSocketAddress(pi.host, pi.port))
+        } catch (_: Exception) { }
+        return null
+    }
+
+    private fun openConnection(urlStr: String): java.net.HttpURLConnection {
+        val p = proxy()
+        val c = if (p != null) URL(urlStr).openConnection(p) else URL(urlStr).openConnection()
+        val conn = c as java.net.HttpURLConnection
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+        conn.setRequestProperty("Accept", "*/*")
+        conn.setRequestProperty("Connection", "close")
+        conn.connectTimeout = 20000
+        conn.readTimeout = 90000
+        conn.instanceFollowRedirects = true
+        return conn
+    }
+
+    private fun httpGetBytes(urlStr: String): ByteArray {
+        var last: Exception? = null
+        for (attempt in 0 until 3) {
+            var c: java.net.HttpURLConnection? = null
+            try {
+                c = openConnection(urlStr)
+                val code = c.responseCode
+                if (code !in 200..299) throw Exception("HTTP $code")
+                val input: InputStream = c.inputStream
+                val bo = ByteArrayOutputStream()
+                val buf = ByteArray(65536)
+                var n: Int
+                while (input.read(buf).also { n = it } > 0) bo.write(buf, 0, n)
+                input.close()
+                return bo.toByteArray()
+            } catch (e: Exception) { last = e } finally { c?.disconnect() }
+        }
+        throw last ?: Exception("网络请求失败")
+    }
+
+    private fun defaultName(url: String): String {
+        val clean = url.split("?")[0]
+        val base = clean.substringAfterLast('/')
+        val ext = if (clean.endsWith(".m3u8")) ".ts" else if (base.contains(".")) "" else ".jpg"
+        return "${System.currentTimeMillis()}_${base}${ext}"
+    }
+
+    private fun mimeOf(name: String): String {
+        val n = name.lowercase()
+        return when {
+            n.endsWith(".mp4") -> "video/mp4"
+            n.endsWith(".ts") -> "video/mp2t"
+            n.endsWith(".gif") -> "image/gif"
+            n.endsWith(".png") -> "image/png"
+            n.endsWith(".webp") -> "image/webp"
+            else -> "image/jpeg"
+        }
+    }
+
+    private fun openDownloadStream(name: String): Pair<Uri, OutputStream> {
+        val tree = prefs.getString("download_tree_uri", "") ?: ""
+        if (tree.isNotEmpty()) {
+            try {
+                val treeUri = Uri.parse(tree)
+                val dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+                val created = DocumentsContract.createDocument(contentResolver, dirUri, mimeOf(name), name)
+                if (created != null) {
+                    val os = contentResolver.openOutputStream(created)
+                    if (os != null) return Pair(created, os)
+                }
+            } catch (_: Exception) { }
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            val cv = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, mimeOf(name))
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                ?: throw Exception("无法创建 MediaStore 文件")
+            val os = contentResolver.openOutputStream(uri) ?: throw Exception("无法打开输出流")
+            return Pair(uri, os)
+        } else {
+            val f = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), name)
+            return Pair(Uri.fromFile(f), FileOutputStream(f))
+        }
+    }
+
+    private fun saveMedia(url: String, name: String): String {
+        return if (url.contains(".m3u8")) saveHls(url, name) else {
+            val (uri, os) = openDownloadStream(name)
+            try {
+                val c = openConnection(url)
+                if (c.responseCode !in 200..299) throw Exception("HTTP ${c.responseCode}")
+                val input = c.inputStream
+                val buf = ByteArray(65536)
+                var n: Int
+                while (input.read(buf).also { n = it } > 0) os.write(buf, 0, n)
+                input.close()
+                c.disconnect()
+                os.close()
+                uri.toString()
+            } catch (e: Exception) {
+                try { os.close(); contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+                throw e
+            }
+        }
+    }
+
+    private fun saveHls(masterUrl: String, name: String): String {
+        val master = String(httpGetBytes(masterUrl), Charsets.UTF_8)
+        val lines = master.lines()
+        val variants = mutableListOf<Pair<String, Long>>()
+        for (i in lines.indices) {
+            val l = lines[i].trim()
+            if (l.startsWith("#EXT-X-STREAM-INF")) {
+                val next = lines.getOrNull(i + 1)?.trim().orEmpty()
+                if (next.isNotEmpty() && !next.startsWith("#")) {
+                    val bw = Regex("BANDWIDTH=(\\d+)").find(l)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                    val res = Regex("RESOLUTION=(\\d+)x(\\d+)").find(l)
+                    val score = res?.let { (it.groupValues[1].toLongOrNull() ?: 0L) * (it.groupValues[2].toLongOrNull() ?: 0L) } ?: 0L
+                    variants.add(Pair(next, if (score > 0) score else bw))
+                }
+            }
+        }
+        val variant = variants.maxByOrNull { it.second }?.first ?: masterUrl
+        val variantUrl = if (variant.startsWith("http")) variant else URL(URL(masterUrl), variant).toString()
+        val playlist = String(httpGetBytes(variantUrl), Charsets.UTF_8)
+        val base = variantUrl.substringBeforeLast('/') + "/"
+        val segs = playlist.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.map { seg ->
+            val clean = seg.replace(Regex("&?session_id=[^&]*"), "")
+            if (clean.startsWith("http")) clean else base + clean
+        }
+        if (segs.isEmpty()) throw Exception("HLS 分片为空")
+        val (uri, os) = openDownloadStream(name)
+        try {
+            for (s in segs) {
+                val c = openConnection(s)
+                if (c.responseCode !in 200..299) throw Exception("分片 HTTP ${c.responseCode}")
+                val input = c.inputStream
+                val buf = ByteArray(65536)
+                var n: Int
+                while (input.read(buf).also { n = it } > 0) os.write(buf, 0, n)
+                input.close()
+                c.disconnect()
+            }
+            os.close()
+            return uri.toString()
+        } catch (e: Exception) {
+            try { os.close(); contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+            throw e
+        }
+    }
+
+    private fun queryDownloads(): List<Map<String, Any>> {
+        val out = mutableListOf<Map<String, Any>>()
+        val tree = prefs.getString("download_tree_uri", "") ?: ""
+        val proj = arrayOf("_display_name", "mime_type", "_size", "date_modified", "_data", "_id")
+        if (tree.isNotEmpty()) {
+            try {
+                val treeUri = Uri.parse(tree)
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri))
+                val tproj = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                contentResolver.query(children, tproj, null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val name = c.getString(1) ?: continue
+                        val mime = c.getString(2) ?: ""
+                        if (!isMedia(name, mime)) continue
+                        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, c.getString(0)).toString()
+                        out.add(mapOf("name" to name, "mime" to mime, "size" to c.getLong(3), "modified" to c.getLong(4), "uri" to uri))
+                    }
+                }
+                return out.sortedByDescending { it["modified"] as Long }
+            } catch (_: Exception) { }
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            val mproj = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.MIME_TYPE, MediaStore.Downloads.SIZE, MediaStore.Downloads.DATE_MODIFIED)
+            val baseUri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            contentResolver.query(baseUri, mproj, null, null, null)?.use { c ->
+                while (c.moveToNext() && out.size < 500) {
+                    val name = c.getString(1) ?: continue
+                    val mime = c.getString(2) ?: ""
+                    if (!isMedia(name, mime)) continue
+                    val id = c.getLong(0)
+                    out.add(mapOf("name" to name, "mime" to mime, "size" to c.getLong(3), "modified" to c.getLong(4) * 1000L, "uri" to Uri.withAppendedPath(baseUri, id.toString()).toString()))
+                }
+            }
+        } else {
+            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            for (f in dir.listFiles() ?: emptyArray()) {
+                if (f.isFile && isMedia(f.name, "")) out.add(mapOf("name" to f.name, "mime" to mimeOf(f.name), "size" to f.length(), "modified" to f.lastModified(), "uri" to Uri.fromFile(f).toString()))
+            }
+        }
+        return out.sortedByDescending { it["modified"] as Long }
+    }
+
+    private fun isMedia(name: String, mime: String): Boolean {
+        val n = name.lowercase()
+        return mime.startsWith("image/") || mime.startsWith("video/") || n.endsWith(".mp4") || n.endsWith(".ts") || n.endsWith(".gif") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") || n.endsWith(".webp") || n.endsWith(".webm") || n.endsWith(".mov")
     }
 }
