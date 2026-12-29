@@ -474,8 +474,8 @@ class MainActivity : FlutterActivity() {
                         val baos = ByteArrayOutputStream()
                         scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
                         scaled.recycle()
-                        if (baos.size() > 0) return baos.toByteArray()
-                    }
+                        if (baos.size() > 0) return baos.toByteArray() else Unit
+                    } else Unit
                 } catch (e: Exception) {
                     Log.w("MediaDLThumb", "mmr fd decode failed for $uri: ${e.message}")
                 } finally { try { mmr.release() } catch (_: Exception) {} }
@@ -492,7 +492,8 @@ class MainActivity : FlutterActivity() {
             var sample = 1
             while (maxOf(bounds.outWidth / sample, bounds.outHeight / sample) > maxDim * 2 && sample < 64) sample *= 2
             val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-            val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+            val bmp = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            if (bmp == null) return null
             val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
             val w = (bmp.width * scale).toInt().coerceAtLeast(1)
             val h = (bmp.height * scale).toInt().coerceAtLeast(1)
