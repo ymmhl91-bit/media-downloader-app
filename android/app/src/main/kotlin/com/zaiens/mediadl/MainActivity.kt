@@ -445,8 +445,12 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun makeThumbnail(uri: Uri, maxDim: Int): ByteArray? {
-        // 1) Android 10+ 优先用系统 MediaStore/SAF 缩略图缓存（快、省内存）
-        if (Build.VERSION.SDK_INT >= 29) {
+        val uriMime = try { contentResolver.getType(uri).orEmpty().lowercase() } catch (_: Exception) { "" }
+        val uriText = uri.toString().lowercase()
+        val isVideoUri = uriMime.startsWith("video/") || uriText.contains(".mp4") || uriText.contains(".mov") || uriText.contains(".webm") || uriText.contains(".ts")
+
+        // 图片/GIF 优先使用系统缩略图；视频不能使用该结果，因为部分系统返回的是通用视频图标而不是首帧。
+        if (!isVideoUri && Build.VERSION.SDK_INT >= 29) {
             try {
                 val sysBmp = contentResolver.loadThumbnail(uri, Size(maxDim, maxDim), null)
                 if (sysBmp != null) {
@@ -460,7 +464,21 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // 2) 文件描述符抽视频首帧
+        // 2) 直接从文件描述符抽视频首帧
+        if (isVideoUri) {
+            try {
+                contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(pfd.fileDescriptor)
+                        val raw = mmr.getFrameAtTime(100_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        if (raw != null) return bitmapBytes(raw, maxDim)
+                    } finally { try { mmr.release() } catch (_: Exception) {} }
+                }
+            } catch (e: Exception) { Log.w("MediaDLThumb", "video fd first-frame failed: ${e.message}") }
+        }
+
+        // 3) 文件描述符抽视频首帧
         try {
             contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 val mmr = MediaMetadataRetriever()
@@ -531,6 +549,17 @@ class MainActivity : FlutterActivity() {
             Log.e("MediaDLThumb", "image decode failed for $uri: ${e.message}")
             null
         }
+    }
+
+    private fun bitmapBytes(raw: Bitmap, maxDim: Int): ByteArray? {
+        val scale = minOf(1f, maxDim.toFloat() / maxOf(raw.width, raw.height).coerceAtLeast(1))
+        val w = (raw.width * scale).toInt().coerceAtLeast(1)
+        val h = (raw.height * scale).toInt().coerceAtLeast(1)
+        val scaled = if (w != raw.width || h != raw.height) Bitmap.createScaledBitmap(raw, w, h, true) else raw
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+        scaled.recycle()
+        return if (baos.size() > 0) baos.toByteArray() else null
     }
 
     private fun convertVideoToGif(uri: Uri, startSec: Double, endSec: Double, fps: Int, width: Int, loop: Boolean, out: OutputStream, onProgress: (Int) -> Unit) {
