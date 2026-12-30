@@ -789,13 +789,40 @@ class _SettingsPageState extends State<SettingsPage> {
   bool autoClipboard = false;
   final proxy = TextEditingController();
   String dirInfo = '系统「下载」(Download)';
+  bool checkingUpdate = false;
+  String updateMessage = '点击检查 GitHub 最新发行版';
+  String? updateUrl;
+  String? updateVersion;
 
   @override void initState() {
     super.initState();
     SharedPreferences.getInstance().then((p) { if (mounted) setState(() { autoClipboard = p.getBool('auto_clipboard') ?? false; proxy.text = p.getString('proxy_url') ?? ''; if ((p.getString('download_tree_uri') ?? '').isNotEmpty) dirInfo = '已选择自定义 SAF 目录'; }); });
+    WidgetsBinding.instance.addPostFrameCallback((_) => checkForUpdate());
   }
 
-  @override Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [
+  Future<void> checkForUpdate() async {
+    if (checkingUpdate) return;
+    setState(() { checkingUpdate = true; updateMessage = '正在检查 GitHub 最新发行版…'; updateUrl = null; });
+    try {
+      final bytes = await nativeGetBytes('https://api.github.com/repos/ymmhl91-bit/media-downloader-app/releases/latest');
+      final data = jsonDecode(utf8.decode(bytes)) as Map;
+      final tag = data['tag_name']?.toString() ?? '';
+      final html = data['html_url']?.toString() ?? 'https://github.com/ymmhl91-bit/media-downloader-app/releases';
+      if (tag.isEmpty) throw Exception('仓库暂无已发布 Release');
+      updateVersion = tag;
+      updateUrl = html;
+      setState(() { updateMessage = '发现最新发行版：$tag'; checkingUpdate = false; });
+    } catch (e) {
+      setState(() { updateMessage = '检查失败：${e.toString().replaceFirst('Exception: ', '')}'; checkingUpdate = false; });
+    }
+  }
+
+  Future<void> openUpdate() async {
+    final url = updateUrl ?? 'https://github.com/ymmhl91-bit/media-downloader-app/releases';
+    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+  }
+
+
     Text('设置', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
     const SizedBox(height: 16),
     Card(child: SwitchListTile(
@@ -837,6 +864,14 @@ class _SettingsPageState extends State<SettingsPage> {
           if (res != null && mounted) setState(() => dirInfo = res['label']?.toString() ?? '自定义目录');
         } catch (_) {}
       },
+    )),
+    const SizedBox(height: 12),
+    Card(child: ListTile(
+      leading: Icon(updateUrl == null ? Icons.system_update_alt : Icons.new_releases, color: updateUrl == null ? null : Colors.greenAccent),
+      title: const Text('检查仓库更新'),
+      subtitle: Text(updateMessage),
+      trailing: checkingUpdate ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)) : IconButton(icon: Icon(updateUrl == null ? Icons.refresh : Icons.open_in_new), onPressed: updateUrl == null ? checkForUpdate : openUpdate),
+      onTap: checkingUpdate ? null : (updateUrl == null ? checkForUpdate : openUpdate),
     )),
     const SizedBox(height: 12),
     Card(child: SwitchListTile(title: const Text('悬浮底栏效果'), subtitle: const Text('底部导航变为圆角悬浮样式'), value: widget.floatingNav, onChanged: (v) => widget.onFloatingNavChanged?.call(v))),
