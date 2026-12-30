@@ -766,7 +766,7 @@ class _LocalThumbState extends State<LocalThumb> {
     final cached = cache[key];
     if (cached != null) return cached;
     try {
-      final b = await channel.invokeMethod<Uint8List>('getThumbnail', {'uri': widget.uri, 'maxDim': widget.maxDim});
+      final b = await channel.invokeMethod<Uint8List>('getThumbnail', {'uri': widget.uri, 'maxDim': widget.maxDim, 'isVideo': widget.isVideo});
       if (b != null && b.isNotEmpty) cache[key] = b;
       return b;
     } catch (_) { return null; }

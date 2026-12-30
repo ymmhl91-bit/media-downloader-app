@@ -119,6 +119,7 @@ class MainActivity : FlutterActivity() {
                         "getThumbnail" -> {
                             val uriStr = call.argument<String>("uri") ?: ""
                             val maxDim = call.argument<Int>("maxDim") ?: 480
+                            val forceVideo = call.argument<Boolean>("isVideo") ?: false
                             thumbPool.execute {
                                 try {
                                     val bytes = makeThumbnail(Uri.parse(uriStr), maxDim)
@@ -447,7 +448,7 @@ class MainActivity : FlutterActivity() {
     private fun makeThumbnail(uri: Uri, maxDim: Int): ByteArray? {
         val uriMime = try { contentResolver.getType(uri).orEmpty().lowercase() } catch (_: Exception) { "" }
         val uriText = uri.toString().lowercase()
-        val isVideoUri = uriMime.startsWith("video/") || uriText.contains(".mp4") || uriText.contains(".mov") || uriText.contains(".webm") || uriText.contains(".ts")
+        val isVideoUri = forceVideo || uriMime.startsWith("video/") || uriText.contains(".mp4") || uriText.contains(".mov") || uriText.contains(".webm") || uriText.contains(".ts")
 
         // 图片/GIF 优先使用系统缩略图；视频不能使用该结果，因为部分系统返回的是通用视频图标而不是首帧。
         if (!isVideoUri && Build.VERSION.SDK_INT >= 29) {
