@@ -120,10 +120,9 @@ class MainActivity : FlutterActivity() {
                             val uriStr = call.argument<String>("uri") ?: ""
                             val maxDim = call.argument<Int>("maxDim") ?: 480
                             val forceVideo = call.argument<Boolean>("isVideo") ?: false
-                            val forceVideo = call.argument<Boolean>("isVideo") ?: false
                             thumbPool.execute {
                                 try {
-                                    val bytes = makeThumbnail(Uri.parse(uriStr), maxDim)
+                                    val bytes = makeThumbnail(Uri.parse(uriStr), maxDim, forceVideo)
                                     runOnUiThread { result.success(bytes) }
                                 } catch (e: Exception) {
                                     runOnUiThread { result.success(null) }
@@ -446,7 +445,7 @@ class MainActivity : FlutterActivity() {
         return mime.startsWith("image/") || mime.startsWith("video/") || n.endsWith(".mp4") || n.endsWith(".ts") || n.endsWith(".gif") || n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") || n.endsWith(".webp") || n.endsWith(".webm") || n.endsWith(".mov")
     }
 
-    private fun makeThumbnail(uri: Uri, maxDim: Int): ByteArray? {
+    private fun makeThumbnail(uri: Uri, maxDim: Int, forceVideo: Boolean = false): ByteArray? {
         val uriMime = try { contentResolver.getType(uri).orEmpty().lowercase() } catch (_: Exception) { "" }
         val uriText = uri.toString().lowercase()
         val isVideoUri = forceVideo || uriMime.startsWith("video/") || uriText.contains(".mp4") || uriText.contains(".mov") || uriText.contains(".webm") || uriText.contains(".ts")
