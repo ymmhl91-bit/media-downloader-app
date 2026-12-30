@@ -13,6 +13,7 @@ import android.util.Size
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
 import android.net.ConnectivityManager
 import android.net.ProxyInfo
 import android.net.Uri
@@ -459,7 +460,7 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // 2) 用文件描述符读取（绕过 scoped storage 对 content:// 路径的限制），优先抽视频首帧
+        // 2) 文件描述符抽视频首帧
         try {
             contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
                 val mmr = MediaMetadataRetriever()
@@ -484,7 +485,31 @@ class MainActivity : FlutterActivity() {
             Log.w("MediaDLThumb", "openFileDescriptor failed for $uri: ${e.message}")
         }
 
-        // 3) 普通图片降采样解码
+        // 3) 某些 MediaStore 视频不支持 fd 解码，复制到缓存后用真实路径再抽首帧
+        try {
+            val tmp = File(cacheDir, "thumb_${System.currentTimeMillis()}.media")
+            contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(tmp).use { output -> input.copyTo(output) } }
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(tmp.absolutePath)
+                val raw = mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST)
+                if (raw != null) {
+                    val scale = minOf(1f, maxDim.toFloat() / maxOf(raw.width, raw.height).coerceAtLeast(1))
+                    val w = (raw.width * scale).toInt().coerceAtLeast(1)
+                    val h = (raw.height * scale).toInt().coerceAtLeast(1)
+                    val scaled = if (w != raw.width || h != raw.height) Bitmap.createScaledBitmap(raw, w, h, true) else raw
+                    val baos = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                    scaled.recycle()
+                    tmp.delete()
+                    if (baos.size() > 0) return baos.toByteArray()
+                }
+            } finally { try { mmr.release() } catch (_: Exception) {}; tmp.delete() }
+        } catch (e: Exception) {
+            Log.w("MediaDLThumb", "cache video decode failed for $uri: ${e.message}")
+        }
+
+        // 4) 普通图片降采样解码
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
