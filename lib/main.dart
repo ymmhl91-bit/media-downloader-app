@@ -821,8 +821,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final url = updateUrl ?? 'https://github.com/ymmhl91-bit/media-downloader-app/releases';
     await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
   }
-
-
+  @override
+  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [
     Text('设置', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
     const SizedBox(height: 16),
     Card(child: SwitchListTile(
