@@ -120,6 +120,7 @@ class MainActivity : FlutterActivity() {
                             val uriStr = call.argument<String>("uri") ?: ""
                             val maxDim = call.argument<Int>("maxDim") ?: 480
                             val forceVideo = call.argument<Boolean>("isVideo") ?: false
+                            val forceVideo = call.argument<Boolean>("isVideo") ?: false
                             thumbPool.execute {
                                 try {
                                     val bytes = makeThumbnail(Uri.parse(uriStr), maxDim)
