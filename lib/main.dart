@@ -8,7 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'favorites_page.dart';
-import 'platform_page.dart';
+import 'platform_parse.dart';
 import 'platform_service.dart';
 import 'theme.dart';
 import 'ui/app_widgets.dart';
@@ -27,11 +27,15 @@ Future<Uint8List> nativeGetBytes(String url) async {
 }
 
 class MediaItem {
-  MediaItem({required this.url, required this.type, required this.thumb, required this.title});
+  MediaItem({required this.url, required this.type, required this.thumb, required this.title, this.viaPlatform = false, this.headers = const {}, this.segments = const []});
   final String url;
   final String type; // image, gif, video
   final String thumb;
   final String title;
+  /// 来自抖音/TikTok/B站/YouTube/Vimeo 解析：下载时走 platformDownload（带 Referer/UA/Cookie 与分段）
+  final bool viaPlatform;
+  final Map<String, String> headers;
+  final List<String> segments;
   String status = '待下载';
   String? localUri;
   bool downloading = false;
@@ -177,9 +181,6 @@ List<String> extractUrls(String text) {
 
 Future<List<MediaItem>> parseMediaUrl(String url) async {
   final out = <MediaItem>[];
-  if (isPlatformUrl(url)) {
-    throw Exception('请点下方「多平台解析」入口解析该链接');
-  }
   final tw = RegExp(r'(?:twitter\.com|x\.com)/([^/]+)/status/(\d+)').firstMatch(url);
   if (tw != null) {
     final user = tw.group(1), id = tw.group(2);
@@ -315,18 +316,32 @@ class _DownloadPageState extends State<DownloadPage> {
   Future<void> parseUrls() async {
     final urls = recognized;
     if (urls.isEmpty) { toast('请先输入链接'); return; }
-    final platUrls = urls.where((u) => isPlatformUrl(u)).toList();
-    if (platUrls.isNotEmpty) {
-      Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlatformPage(initialText: platUrls.first, onDownloaded: () => widget.onPlatformDownloaded?.call())));
-      return;
-    }
     if (busy) return;
     setState(() { busy = true; items.clear(); selected.clear(); manage = false; logText = '正在解析 ${urls.length} 个链接…'; });
     final result = <MediaItem>[];
     final errs = <String>[];
     await Future.wait(urls.map((u) async {
-      try { result.addAll(await parseMediaUrl(u)); }
-      catch (e) { errs.add('$u：$e'); }
+      try {
+        if (isPlatformUrl(u)) {
+          final parsed = pickPreferredStreams(await parsePlatformUrl(u));
+          if (parsed.isEmpty) throw Exception('未解析到可用视频流');
+          for (final p in parsed) {
+            result.add(MediaItem(
+              url: p.url,
+              type: 'video',
+              thumb: p.thumb,
+              title: '${p.platformName} · ${p.title}',
+              viaPlatform: true,
+              headers: p.headers,
+              segments: p.segments,
+            ));
+          }
+          return;
+        }
+        result.addAll(await parseMediaUrl(u));
+      } catch (e) {
+        errs.add('$u：${e.toString().replaceFirst(RegExp(r'^PlatformException\([^)]*\): ?'), '')}');
+      }
     }));
     // 去重 URL
     final seen = <String>{};
@@ -352,9 +367,17 @@ class _DownloadPageState extends State<DownloadPage> {
     if (it.downloading) return;
     setState(() { it.downloading = true; it.status = '下载中…'; });
     try {
-      final res = await channel.invokeMethod<Map>('download', {'url': it.url, 'name': nameOf(it)});
+      final Map? res = it.viaPlatform
+          ? await platformChannel.invokeMethod<Map>('platformDownload', {
+              'url': it.url,
+              'name': nameOf(it).replaceAll(RegExp(r'\.(jpg|png|webp|gif)$'), '.mp4'),
+              'headers': it.headers,
+              'segments': it.segments,
+            })
+          : await channel.invokeMethod<Map>('download', {'url': it.url, 'name': nameOf(it)});
       if (!mounted) return;
       setState(() { it.status = '已完成'; it.localUri = res?['uri']?.toString(); it.downloading = false; });
+      if (it.viaPlatform) widget.onPlatformDownloaded?.call();
     } catch (e) {
       if (!mounted) return;
       setState(() { it.status = '下载失败'; it.downloading = false; });
@@ -400,20 +423,15 @@ class _DownloadPageState extends State<DownloadPage> {
     });
   }
 
-  void openMultiPlatform() {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlatformPage(initialText: controller.text, onDownloaded: () => widget.onPlatformDownloaded?.call())));
-  }
-
-  void openPlatformFav() {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlatformFavPage()));
-  }
-
   List<PlatformEntry> get platformEntries => [
     PlatformEntry(id: 'x', name: 'X / Twitter', subtitle: '推文图片 · 视频 · GIF', icon: Icons.close, accent: const Color(0xFFE7E9EA), onTap: () => toast('把 X 推文链接粘贴到上方输入框即可解析')),
     PlatformEntry(id: 'bluesky', name: 'Bluesky', subtitle: '图片 · 视频直链解析', icon: Icons.cloud_outlined, accent: AppColors.accent, onTap: () => toast('把 Bluesky 帖子链接粘贴到上方输入框即可解析')),
     PlatformEntry(id: 'direct', name: '直链媒体', subtitle: 'MP4 · GIF · JPG · PNG · WebP', icon: Icons.link, accent: AppColors.primary, onTap: () => toast('把媒体直链粘贴到上方输入框即可解析')),
-    PlatformEntry(id: 'multi', name: '多平台解析', subtitle: '抖音 · TikTok · B站 · YouTube · Vimeo', icon: Icons.public, accent: AppColors.primary, onTap: openMultiPlatform),
-    PlatformEntry(id: 'platfav', name: '平台收藏', subtitle: 'B站收藏夹 / 稍后再看登录同步', icon: Icons.star_outline, accent: AppColors.accent, onTap: openPlatformFav),
+    PlatformEntry(id: 'douyin', name: '抖音', subtitle: '分享文案可直贴 · 无水印', icon: Icons.music_note, accent: const Color(0xFFFE2C55), onTap: () => toast('把抖音分享文案或链接粘贴到上方输入框即可解析')),
+    PlatformEntry(id: 'tiktok', name: 'TikTok', subtitle: '无水印 · 链接解析', icon: Icons.public, accent: const Color(0xFF25F4EE), onTap: () => toast('把 TikTok 链接粘贴到上方输入框即可解析')),
+    PlatformEntry(id: 'bilibili', name: 'Bilibili', subtitle: 'BV / av / b23短链 · 收藏夹', icon: Icons.live_tv, accent: const Color(0xFF00A1D6), onTap: () => toast('把 B 站链接粘贴到上方输入框即可解析')),
+    PlatformEntry(id: 'youtube', name: 'YouTube', subtitle: 'watch / youtu.be / shorts', icon: Icons.play_circle_outline, accent: const Color(0xFFFF0000), onTap: () => toast('把 YouTube 链接粘贴到上方输入框即可解析')),
+    PlatformEntry(id: 'vimeo', name: 'Vimeo', subtitle: 'HLS 自动选最高清晰度', icon: Icons.videocam_outlined, accent: const Color(0xFF1AB7EA), onTap: () => toast('把 Vimeo 链接粘贴到上方输入框即可解析')),
   ];
 
   @override
@@ -426,8 +444,6 @@ class _DownloadPageState extends State<DownloadPage> {
           title: '媒体下载器',
           subtitle: '粘贴链接 · 一键解析 · 保存到本地相册',
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-            RoundIconAction(icon: Icons.public, tooltip: '多平台解析', onTap: openMultiPlatform),
-            const SizedBox(width: 6),
             RoundIconAction(icon: Icons.content_paste, tooltip: '粘贴', onTap: paste),
           ]),
           child: Column(
@@ -436,7 +452,7 @@ class _DownloadPageState extends State<DownloadPage> {
               AppSearchField(
                 controller: controller,
                 label: '粘贴媒体链接',
-                hint: '支持 Twitter/X、Bluesky、图片/GIF 直链，可多行粘贴',
+                hint: '支持 Twitter/X、Bluesky、抖音、TikTok、Bilibili、YouTube、Vimeo、图片/GIF 直链，可多行粘贴',
                 trailingIcon: Icons.link,
                 onChanged: (_) => setState(() {}),
               ),

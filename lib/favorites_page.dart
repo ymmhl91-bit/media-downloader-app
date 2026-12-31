@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
+import 'platform_widgets.dart';
 import 'theme.dart';
 import 'ui/app_widgets.dart';
 import 'ui/media_cards.dart';
@@ -46,6 +47,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
   bool needRelogin = false;
   bool hasMore = false;
   bool loggingIn = false;
+  String platform = 'x'; // x | bilibili | douyin | tiktok
 
   @override
   void initState() {
@@ -443,6 +445,14 @@ class _FavoritesPageState extends State<FavoritesPage> {
     );
   }
 
+  Widget buildPlatformSwitcher() {
+    return SegmentedPills(
+      options: const ['X', 'B站', '抖音', 'TikTok'],
+      value: platform == 'x' ? 0 : (platform == 'bilibili' ? 1 : (platform == 'douyin' ? 2 : 3)),
+      onChanged: (i) => setState(() => platform = i == 0 ? 'x' : (i == 1 ? 'bilibili' : (i == 2 ? 'douyin' : 'tiktok'))),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Padding(
@@ -450,11 +460,15 @@ class _FavoritesPageState extends State<FavoritesPage> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Expanded(child: Text('收藏', style: Theme.of(context).textTheme.headlineSmall)),
-          if (loggedIn)
+          if (platform == 'x' && loggedIn)
             RoundIconAction(icon: Icons.refresh, tooltip: '刷新', onTap: () => load(reset: true)),
         ]),
         const SizedBox(height: 10),
-        if (loadingSession)
+        buildPlatformSwitcher(),
+        const SizedBox(height: 10),
+        if (platform != 'x')
+          Expanded(child: PlatformFavEmbed(key: ValueKey('fav-$platform'), platform: platform, onDownloaded: widget.onDownloaded))
+        else if (loadingSession)
           const Expanded(child: Center(child: CircularProgressIndicator()))
         else if (!loggedIn)
           Expanded(child: buildLoginPrompt())
