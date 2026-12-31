@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.ProxyInfo
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.webkit.CookieManager
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -24,14 +25,20 @@ import java.util.concurrent.TimeUnit
  * 只做“读取当前登录账号的收藏/喜欢媒体”，不接触账号密码。
  */
 object XWeb {
+    private const val TAG = "XWeb"
     private const val BEARER = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
     private const val UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
     // 内置回退 queryId（从 x.com 前端 JS 动态提取失败时使用；失效时会自动重抓）
     private val FALLBACK_QID = mapOf(
         "Bookmarks" to "RV1g3b8n_SGOHwkqKYSCFw",
-        "Likes" to "JR2gceKucIKcVNB_9JkhsA"
+        "Likes" to "JR2gceKucIKcVNB_9JkhsA",
+        "Viewer" to "TpQxQtWMTMnIAMPlMGMqNw"
     )
+
+    // 实测（2026-12）：Bookmarks / Likes 仅需该开关即返回 200
+    private const val TIMELINE_FEATURES = "{\"graphql_timeline_v2_bookmark_timeline\":true}"
+    private const val VIEWER_FEATURES = "{\"creator_subscriptions_tweet_preview_api_enabled\":true,\"hidden_profile_subscriptions_enabled\":true,\"highlights_tweets_tab_ui_enabled\":true,\"responsive_web_graphql_exclude_directive_enabled\":true,\"responsive_web_graphql_timeline_navigation_enabled\":true,\"responsive_web_twitter_article_notes_tab_enabled\":true,\"subscriptions_feature_can_gift_premium\":true,\"verified_phone_label_enabled\":false,\"responsive_web_graphql_skip_user_profile_image_extensions_enabled\":false}"
 
     private const val DEFAULT_FEATURES = "{\"rweb_tipjar_consumption_enabled\":true," +
             "\"responsive_web_graphql_exclude_directive_enabled\":true," +
@@ -207,6 +214,18 @@ object XWeb {
         )
     }
 
+    /** 从 twid cookie（形如 v1%3A... 或 u%3D12345）解析数字 userId，最可靠。 */
+    private fun userIdFromCookies(ck: Map<String, String>): String {
+        val raw = ck["twid"] ?: return ""
+        var s = raw
+        try { s = java.net.URLDecoder.decode(raw, "UTF-8") } catch (_: Exception) { }
+        try { s = java.net.URLDecoder.decode(s, "UTF-8") } catch (_: Exception) { }
+        val m = Regex("u=(\\d{3,25})").find(s)
+        if (m != null) return m.groupValues[1]
+        val any = Regex("(\\d{6,25})").find(s)
+        return any?.groupValues?.get(1) ?: ""
+    }
+
     fun session(ctx: Context): Map<String, Any?> {
         val ck = readCookies()
         val auth = ck["auth_token"] ?: ""
@@ -216,47 +235,76 @@ object XWeb {
         res["hasCt0"] = ct0.isNotEmpty()
         res["screenName"] = ""
         res["name"] = ""
-        res["userId"] = ""
+        res["userId"] = userIdFromCookies(ck)
         res["avatarUrl"] = ""
         res["note"] = ""
         if (auth.isEmpty()) {
             res["note"] = "未登录"
+            Log.i(TAG, "session: no auth_token cookie")
             return res
         }
         if (ct0.isEmpty()) {
             res["loggedIn"] = false
             res["note"] = "会话校验信息(ct0)缺失，请重新登录"
+            Log.i(TAG, "session: no ct0 cookie")
             return res
         }
+        Log.i(TAG, "session: userIdFromTwid=${res["userId"]}")
+
+        // 1) 主路径：GraphQL Viewer（v1.1 的 account/settings.json 已下线，返回 404）
         try {
-            val r = request(ctx, "https://x.com/i/api/1.1/account/settings.json?include_logged_out_extras=false&include_mention_filter=false", apiHeaders(ck))
-            if (r.code == 200) {
-                val j = JSONObject(r.body)
-                res["screenName"] = js(j, "screen_name")
-                res["name"] = js(j, "name")
-                if ((res["screenName"] as String).isEmpty()) res["screenName"] = js(j, "screenName")
-            } else if (r.code == 401 || r.code == 403) {
-                res["loggedIn"] = false
-                res["note"] = "登录已失效（HTTP ${r.code}），请重新登录"
-                return res
-            } else {
-                res["note"] = "账号信息接口返回 HTTP ${r.code}"
+            val qid = resolveQueryId(ctx, "Viewer", false)
+            if (qid.isNotEmpty()) {
+                val url = "https://x.com/i/api/graphql/$qid/Viewer?variables=${enc("{}")}&features=${enc(VIEWER_FEATURES)}"
+                val r = request(ctx, url, apiHeaders(ck), 20000)
+                Log.i(TAG, "session: Viewer HTTP ${r.code} len=${r.body.length}")
+                if (r.code == 200) {
+                    val root = try { JSONObject(r.body) } catch (_: Exception) { null }
+                    val ur = root?.optJSONObject("data")?.optJSONObject("viewer")?.optJSONObject("user_results")?.optJSONObject("result")
+                    if (ur != null) {
+                        val rid = js(ur, "rest_id")
+                        if (rid.isNotEmpty()) res["userId"] = rid
+                        val core = ur.optJSONObject("core")
+                        val legacy = ur.optJSONObject("legacy")
+                        val sn = js(core, "screen_name").ifEmpty { js(legacy, "screen_name") }
+                        val nm = js(core, "name").ifEmpty { js(legacy, "name") }
+                        if (sn.isNotEmpty()) res["screenName"] = sn
+                        if (nm.isNotEmpty()) res["name"] = nm
+                        val av = js(ur.optJSONObject("avatar"), "image_url")
+                            .ifEmpty { js(legacy, "profile_image_url_https") }
+                        if (av.isNotEmpty()) res["avatarUrl"] = av
+                        Log.i(TAG, "session: Viewer user rest_id=$rid screen_name=$sn")
+                    } else {
+                        Log.i(TAG, "session: Viewer 200 but no user_results; body=${r.body.take(160)}")
+                    }
+                } else if (r.code == 401 || r.code == 403) {
+                    res["loggedIn"] = false
+                    res["note"] = "登录已失效（HTTP ${r.code}），请重新登录"
+                    return res
+                } else if (r.code == 404) {
+                    invalidateQueryId(ctx, "Viewer")
+                }
             }
         } catch (e: Exception) {
-            res["note"] = "账号信息请求失败：${e.message}"
+            Log.i(TAG, "session: Viewer failed ${e.message}")
         }
-        if ((res["userId"] as String).isEmpty() || (res["avatarUrl"] as String).isEmpty()) {
+
+        // 2) 备用：旧 v1.1 verify_credentials（若仍可用）
+        if ((res["screenName"] as String).isEmpty()) {
             try {
                 val r2 = request(ctx, "https://x.com/i/api/1.1/account/verify_credentials.json?include_entities=false&skip_status=true", apiHeaders(ck))
+                Log.i(TAG, "session: verify_credentials HTTP ${r2.code}")
                 if (r2.code == 200) {
                     val j2 = JSONObject(r2.body)
-                    if ((res["screenName"] as String).isEmpty()) res["screenName"] = js(j2, "screen_name")
-                    if ((res["name"] as String).isEmpty()) res["name"] = js(j2, "name")
+                    res["screenName"] = js(j2, "screen_name")
+                    res["name"] = js(j2, "name")
                     if ((res["userId"] as String).isEmpty()) res["userId"] = js(j2, "id_str")
-                    if ((res["avatarUrl"] as String).isEmpty()) res["avatarUrl"] = js(j2, "profile_image_url_https")
+                    res["avatarUrl"] = js(j2, "profile_image_url_https")
                 }
             } catch (_: Exception) { }
         }
+
+        // 3) 头像兜底：用 screenName 调 fxtwitter 公开接口
         val sn = res["screenName"] as String
         if ((res["avatarUrl"] as String).isEmpty() && sn.isNotEmpty()) {
             try {
@@ -274,11 +322,9 @@ object XWeb {
                 }
             } catch (_: Exception) { }
         }
-        if ((res["userId"] as String).isEmpty() && sn.isNotEmpty()) {
-            try {
-                val uid = fetchUserId(ctx, ck, sn)
-                if (uid.isNotEmpty()) res["userId"] = uid
-            } catch (_: Exception) { }
+        if ((res["screenName"] as String).isEmpty() && (res["userId"] as String).isNotEmpty()) {
+            res["note"] = "已登录（昵称获取失败）"
+            Log.i(TAG, "session: resolved userId=${res["userId"]} but screenName empty")
         }
         return res
     }
@@ -335,39 +381,54 @@ object XWeb {
         val opName = if (kind == "likes") "Likes" else "Bookmarks"
         var userId = ""
         if (kind == "likes") {
-            userId = try { (session(ctx)["userId"] as String) } catch (_: Exception) { "" }
+            userId = userIdFromCookies(ck)
+            if (userId.isEmpty()) {
+                userId = try { (session(ctx)["userId"] as String) } catch (_: Exception) { "" }
+            }
             if (userId.isEmpty()) {
                 result["error"] = "无法获取当前账号 ID，暂时无法加载「喜欢」列表；可改用「书签」或重新登录后重试"
+                Log.i(TAG, "timeline: likes missing userId")
                 return result
             }
         }
+
+        // 实测（2026-12）：Bookmarks 必需 withDownvotePerspective/withReactionsMetadata/withReactionsPerspective；
+        // 缺任何一个都会 422 must be defined。先用完整参数集，遇到 422 时再按 path 自动补参数。
+        val vars = JSONObject()
+        if (kind == "likes") vars.put("userId", userId)
+        vars.put("count", count)
+        if (cursor.isNotEmpty()) vars.put("cursor", cursor)
+        vars.put("includePromotedContent", false)
+        vars.put("withClientEventToken", false)
+        vars.put("withBirdwatchNotes", false)
+        vars.put("withVoice", true)
+        vars.put("withV2Timeline", true)
+        vars.put("withDownvotePerspective", true)
+        vars.put("withReactionsMetadata", true)
+        vars.put("withReactionsPerspective", true)
+
         var lastErr = ""
-        for (attempt in 0 until 2) {
+        for (attempt in 0 until 3) {
             val qid = resolveQueryId(ctx, opName, attempt > 0)
             if (qid.isEmpty()) {
                 lastErr = "未能获取 $opName 接口版本（queryId），请检查网络或代理后重试"
                 break
             }
             val features = resolveFeatures(ctx, opName, attempt > 0)
-            val vars = JSONObject()
-            if (kind == "likes") vars.put("userId", userId)
-            vars.put("count", count)
-            if (cursor.isNotEmpty()) vars.put("cursor", cursor)
-            vars.put("includePromotedContent", false)
-            vars.put("withClientEventToken", false)
-            vars.put("withBirdwatchNotes", false)
-            vars.put("withVoice", true)
             val url = "https://x.com/i/api/graphql/$qid/$opName?variables=${enc(vars.toString())}&features=${enc(features)}"
             val r: Resp = try {
                 request(ctx, url, apiHeaders(ck), 25000)
             } catch (e: Exception) {
                 lastErr = "网络请求失败：${e.message}"
+                Log.i(TAG, "timeline: $opName network error ${e.message}")
                 break
             }
+            Log.i(TAG, "timeline: $opName attempt=$attempt HTTP ${r.code} varlen=${vars.toString().length} featlen=${features.length} bodylen=${r.body.length}")
             if (r.code == 200) {
                 val parsed = parseTimeline(r.body)
                 val perr = parsed["error"]?.toString() ?: ""
                 if (perr.isNotEmpty()) {
+                    Log.i(TAG, "timeline: $opName graphql error $perr")
                     if (perr.contains("verification", true) || perr.contains("challenge", true) || perr.contains("locked", true) || perr.contains("suspend", true)) {
                         result["needRelogin"] = true
                         result["error"] = "账号需要在网页端完成验证：$perr"
@@ -381,15 +442,29 @@ object XWeb {
                 result["nextCursor"] = parsed["nextCursor"]
                 result["error"] = ""
                 return result
+            } else if (r.code == 422) {
+                // GraphQL 校验失败：“must be defined”，把缺失变量按 path 补上再试
+                val missing = missingVarFromError(r.body)
+                Log.i(TAG, "timeline: $opName 422 missing=$missing body=${r.body.take(220)}")
+                if (missing.isNotEmpty() && !vars.has(missing)) {
+                    if (missing == "userId") {
+                        vars.put("userId", userId.ifEmpty { try { (session(ctx)["userId"] as String) } catch (_: Exception) { "" } })
+                    } else {
+                        vars.put(missing, true)
+                    }
+                    lastErr = "接口参数缺失（HTTP 422），已自动补全参数 "$missing 并重试"
+                    continue
+                }
+                result["error"] = "接口参数被拒绝（HTTP 422）：${graphqlErrMessage(r.body)}"
+                return result
             } else if (r.code == 404) {
                 invalidateQueryId(ctx, opName)
                 lastErr = "接口版本已更新（HTTP 404），已自动重新获取并重试"
                 continue
             } else if (r.code == 400) {
-                // 常见于 features 与前端不匹配：清掉缓存的 features 用默认集重试一次
                 try { prefs(ctx).edit().remove("x_feat_$opName").apply() } catch (_: Exception) { }
                 invalidateQueryId(ctx, opName)
-                lastErr = "接口参数不被接受（HTTP 400），已重新获取参数并重试"
+                lastErr = "接口参数不被接受（HTTP 400）：${graphqlErrMessage(r.body)}"
                 continue
             } else if (r.code == 401) {
                 result["needRelogin"] = true
@@ -403,10 +478,8 @@ object XWeb {
                 result["error"] = "请求过于频繁（HTTP 429），请稍后再试"
                 return result
             } else {
-                var msg = ""
-                try {
-                    msg = JSONObject(r.body).optJSONArray("errors")?.optJSONObject(0)?.let { js(it, "message") } ?: ""
-                } catch (_: Exception) { }
+                val msg = graphqlErrMessage(r.body)
+                Log.i(TAG, "timeline: $opName HTTP ${r.code} msg=$msg body=${r.body.take(220)}")
                 if (msg.contains("verification", true) || msg.contains("challenge", true) || msg.contains("locked", true)) {
                     result["needRelogin"] = true
                     result["error"] = "账号需要在网页端完成验证：$msg"
@@ -418,6 +491,22 @@ object XWeb {
         }
         result["error"] = if (lastErr.isNotEmpty()) lastErr else "加载失败"
         return result
+    }
+
+    private fun graphqlErrMessage(body: String): String {
+        return try {
+            val e0 = JSONObject(body).optJSONArray("errors")?.optJSONObject(0)
+            if (e0 == null) "" else js(e0, "message")
+        } catch (_: Exception) { "" }
+    }
+
+    /** 从 {"errors":[{...,"path":["variable","withXXX"]}]} 抽出缺失的变量名 */
+    private fun missingVarFromError(body: String): String {
+        return try {
+            val e0 = JSONObject(body).optJSONArray("errors")?.optJSONObject(0) ?: return ""
+            val path = e0.optJSONArray("path") ?: return ""
+            if (path.length() >= 2 && path.optString(0) == "variable") path.optString(1) else ""
+        } catch (_: Exception) { "" }
     }
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
@@ -436,28 +525,34 @@ object XWeb {
             if (cached.isNotEmpty() && System.currentTimeMillis() - ts < 6L * 3600L * 1000L) return cached
         }
         val found = scrapeOp(ctx, op)
-        if (found.qid.isEmpty() && FALLBACK_QID.containsKey(op)) {
-            return FALLBACK_QID[op] ?: ""
-        }
-        if (found.qid.isNotEmpty()) {
+        val resolved = if (found.qid.isNotEmpty()) found.qid else (FALLBACK_QID[op] ?: "")
+        if (resolved.isNotEmpty()) {
             p.edit()
-                .putString("x_qid_$op", found.qid)
-                .putString("x_feat_$op", found.features)
+                .putString("x_qid_$op", resolved)
                 .putLong("x_qid_${op}_ts", System.currentTimeMillis())
                 .apply()
-            return found.qid
+            return resolved
         }
         if (force) return ""
         return p.getString("x_qid_$op", "") ?: ""
     }
 
+    private fun defaultFeaturesFor(op: String): String {
+        return if (op == "Viewer") VIEWER_FEATURES else TIMELINE_FEATURES
+    }
+
     private fun resolveFeatures(ctx: Context, op: String, forceDefault: Boolean = false): String {
-        if (forceDefault) return DEFAULT_FEATURES
+        if (forceDefault) return defaultFeaturesFor(op)
         val cached = prefs(ctx).getString("x_feat_$op", "") ?: ""
         if (cached.isNotEmpty()) {
-            try { JSONObject(cached); return cached } catch (_: Exception) { }
+            // 只接受含关键开关的 features（抓 JS 失败时可能抽到不完整对象）
+            try {
+                val o = JSONObject(cached)
+                if (op != "Viewer" && o.length() > 0 && o.has("graphql_timeline_v2_bookmark_timeline")) return cached
+                if (op == "Viewer" && o.length() >= 5) return cached
+            } catch (_: Exception) { }
         }
-        return DEFAULT_FEATURES
+        return defaultFeaturesFor(op)
     }
 
     private fun scrapeOp(ctx: Context, op: String): Scrape {
