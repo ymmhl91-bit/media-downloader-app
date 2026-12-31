@@ -348,7 +348,7 @@ object XWeb {
                 lastErr = "未能获取 $opName 接口版本（queryId），请检查网络或代理后重试"
                 break
             }
-            val features = resolveFeatures(ctx, opName)
+            val features = resolveFeatures(ctx, opName, attempt > 0)
             val vars = JSONObject()
             if (kind == "likes") vars.put("userId", userId)
             vars.put("count", count)
@@ -384,6 +384,12 @@ object XWeb {
             } else if (r.code == 404) {
                 invalidateQueryId(ctx, opName)
                 lastErr = "接口版本已更新（HTTP 404），已自动重新获取并重试"
+                continue
+            } else if (r.code == 400) {
+                // 常见于 features 与前端不匹配：清掉缓存的 features 用默认集重试一次
+                try { prefs(ctx).edit().remove("x_feat_$opName").apply() } catch (_: Exception) { }
+                invalidateQueryId(ctx, opName)
+                lastErr = "接口参数不被接受（HTTP 400），已重新获取参数并重试"
                 continue
             } else if (r.code == 401) {
                 result["needRelogin"] = true
@@ -445,7 +451,8 @@ object XWeb {
         return p.getString("x_qid_$op", "") ?: ""
     }
 
-    private fun resolveFeatures(ctx: Context, op: String): String {
+    private fun resolveFeatures(ctx: Context, op: String, forceDefault: Boolean = false): String {
+        if (forceDefault) return DEFAULT_FEATURES
         val cached = prefs(ctx).getString("x_feat_$op", "") ?: ""
         if (cached.isNotEmpty()) {
             try { JSONObject(cached); return cached } catch (_: Exception) { }
@@ -589,9 +596,21 @@ object XWeb {
                     continue
                 }
                 if (entryId.startsWith("cursor-top")) continue
-                val tweet = findTweet(content)
-                if (tweet != null) {
-                    items.addAll(mediaOfTweet(tweet))
+                for (c in candidateContents(content)) {
+                    val tweet = findTweet(c)
+                    if (tweet != null) items.addAll(mediaOfTweet(tweet))
+                }
+                // TimelineTimelineModule: content.items[].item.itemContent
+                val modItems = content?.optJSONArray("items")
+                if (modItems != null) {
+                    for (mi in 0 until modItems.length()) {
+                        val mo = modItems.optJSONObject(mi) ?: continue
+                        val item = mo.optJSONObject("item") ?: continue
+                        for (c in candidateContents(item.optJSONObject("itemContent"))) {
+                            val tweet = findTweet(c)
+                            if (tweet != null) items.addAll(mediaOfTweet(tweet))
+                        }
+                    }
                 }
             }
         }
@@ -622,6 +641,19 @@ object XWeb {
                 if (v is JSONObject || v is org.json.JSONArray) collectInstructions(v, out, depth + 1)
             }
         }
+    }
+
+    private fun candidateContents(content: JSONObject?): List<JSONObject> {
+        val out = ArrayList<JSONObject>()
+        if (content == null) return out
+        out.add(content)
+        val ic = content.optJSONObject("itemContent")
+        if (ic != null) {
+            out.add(ic)
+            val innerIc = ic.optJSONObject("itemContent")
+            if (innerIc != null) out.add(innerIc)
+        }
+        return out
     }
 
     private fun findTweet(content: JSONObject?): JSONObject? {

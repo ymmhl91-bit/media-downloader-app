@@ -3,15 +3,18 @@ package com.zaiens.mediadl
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -19,16 +22,68 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
+import java.io.ByteArrayInputStream
 
 /**
  * X/Twitter 网页版登录页。由用户在页面里自行登录（密码/验证码均由用户本人输入），
  * 登录态由 WebView 的 CookieManager 持久化，供收藏列表接口复用。
+ *
+ * Google/Apple 第三方登录在嵌入式 WebView 中会被 Google 拒绝（400 malformed），
+ * 所以这里拦截 accounts.google.com 等域名，只允许 X 自己的邮箱/手机号登录流程。
  */
 class XLoginActivity : Activity() {
     private var webView: WebView? = null
     private var progress: ProgressBar? = null
     private val handler = Handler(Looper.getMainLooper())
     private var finished = false
+    private var lastBlockedToastAt = 0L
+
+    companion object {
+        private const val TAG = "XLogin"
+        private const val LOGIN_URL = "https://x.com/login"
+        private val BLOCKED_SUFFIXES = listOf(
+            "accounts.google.com", "accounts.google.com.cn", "accounts.youtube.com",
+            "accounts.googleusercontent.com", "gsi.gstatic.com", "appleid.apple.com",
+            "google.com"
+        )
+    }
+
+    private fun hostOf(url: String?): String {
+        if (url == null) return ""
+        return try {
+            Uri.parse(url).host?.lowercase() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun isBlockedHost(url: String?): Boolean {
+        val h = hostOf(url)
+        if (h.isEmpty()) return false
+        for (s in BLOCKED_SUFFIXES) {
+            if (h == s || h.endsWith(".$s")) return true
+        }
+        return false
+    }
+
+    private fun toast(msg: String) {
+        try { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() } catch (_: Exception) { }
+    }
+
+    private fun toastBlockedOnce() {
+        val now = System.currentTimeMillis()
+        if (now - lastBlockedToastAt < 3000L) return
+        lastBlockedToastAt = now
+        toast("已拦截 Google 登录跳转，请用邮箱/用户名或手机号登录")
+    }
+
+    private fun loadXLogin() {
+        handler.post {
+            try { webView?.stopLoading() } catch (_: Exception) { }
+            try { webView?.loadUrl(LOGIN_URL) } catch (_: Exception) { }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -60,7 +115,16 @@ class XLoginActivity : Activity() {
         reload.text = "刷新"
         reload.setTextColor(Color.WHITE)
         reload.setBackgroundColor(Color.TRANSPARENT)
-        reload.setOnClickListener { webView?.reload() }
+        reload.setOnClickListener {
+            val cur = webView?.url
+            val h = hostOf(cur)
+            if (h == "x.com" || h == "twitter.com" || h.endsWith(".x.com") || h.endsWith(".twitter.com")) {
+                try { webView?.loadUrl(cur ?: LOGIN_URL) } catch (_: Exception) { loadXLogin() }
+            } else {
+                loadXLogin()
+            }
+            toast("正在重新加载 X 登录页")
+        }
         bar.addView(reload, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val done = Button(this)
@@ -72,7 +136,7 @@ class XLoginActivity : Activity() {
         root.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val hint = TextView(this)
-        hint.text = "请在此页面自行登录，登录完成后点右上角「完成」返回"
+        hint.text = "请用邮箱/用户名或手机号登录（不支持 Google/Apple 登录），完成后点右上角「完成」"
         hint.setTextColor(Color.parseColor("#94A3B8"))
         hint.textSize = 12f
         hint.setPadding(16, 8, 16, 8)
@@ -118,18 +182,88 @@ class XLoginActivity : Activity() {
         }
 
         wv.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, url: String?) {
-                super.onPageFinished(view, url)
-                try { CookieManager.getInstance().flush() } catch (_: Exception) { }
-                maybeAutoFinish(url)
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                val u = request?.url?.toString()
+                if (isBlockedHost(u)) {
+                    Log.i(TAG, "blocked subresource url=$u")
+                    return try {
+                        WebResourceResponse("text/plain", "utf-8", 204, "No Content", mapOf(), ByteArrayInputStream(ByteArray(0)))
+                    } catch (_: Exception) { null }
+                }
+                return super.shouldInterceptRequest(view, request)
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val u = request?.url?.toString()
+                Log.i(TAG, "shouldOverrideUrlLoading url=$u")
+                if (isBlockedHost(u)) {
+                    Log.i(TAG, "blocked navigation url=$u")
+                    toastBlockedOnce()
+                    loadXLogin()
+                    return true
+                }
                 return false
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                Log.i(TAG, "shouldOverrideUrlLoading url=$url")
+                if (isBlockedHost(url)) {
+                    toastBlockedOnce()
+                    loadXLogin()
+                    return true
+                }
+                return false
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                Log.i(TAG, "onPageStarted url=$url")
+                if (isBlockedHost(url)) {
+                    toastBlockedOnce()
+                    loadXLogin()
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                Log.i(TAG, "onPageFinished url=$url")
+                try { CookieManager.getInstance().flush() } catch (_: Exception) { }
+                if (isBlockedHost(url)) {
+                    toastBlockedOnce()
+                    loadXLogin()
+                    return
+                }
+                if (hostOf(url) == "x.com" || hostOf(url) == "twitter.com") {
+                    injectHideThirdPartyLogin(view)
+                }
+                maybeAutoFinish(url)
             }
         }
 
-        wv.loadUrl("https://x.com/login")
+        wv.loadUrl(LOGIN_URL)
+    }
+
+    // 在 X 登录页上隐藏 Google/Apple 等第三方登录入口，避免误点再次触发 Google 400
+    private fun injectHideThirdPartyLogin(view: WebView?) {
+        val js = """
+        (function(){
+          try {
+            var sel = ['iframe[src*="accounts.google.com"]','iframe[src*="gsi"]','[data-testid="google_sign_in_container"]','a[href*="accounts.google.com"]','a[href*="appleid.apple.com"]'];
+            sel.forEach(function(s){ document.querySelectorAll(s).forEach(function(el){ el.style.display='none'; }); });
+            document.querySelectorAll('div,span,a,button').forEach(function(el){
+              if (el.children.length === 0 && el.textContent) {
+                var t = el.textContent.trim();
+                if (t.indexOf('Google') >= 0 || t.indexOf('Apple') >= 0) {
+                  var p = el.closest('div[role="button"],a,button') || el;
+                  if (p.style) p.style.display = 'none';
+                }
+              }
+            });
+          } catch(e) {}
+        })();
+        """.trimIndent()
+        try { view?.evaluateJavascript(js, null) } catch (_: Exception) { }
     }
 
     private fun cookieString(): String {
