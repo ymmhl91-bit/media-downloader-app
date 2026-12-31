@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'favorites_page.dart';
+
 void main() => runApp(const MediaDownloaderApp());
 
 const channel = MethodChannel('com.zaiens.mediadl/native');
@@ -63,6 +65,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   bool floatingNav = false;
   final downloadKey = GlobalKey<_DownloadPageState>();
   final downloadedKey = GlobalKey<_DownloadedPageState>();
+  final favoritesKey = GlobalKey();
   String lastAutoClip = '';
 
   @override
@@ -107,6 +110,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final destinations = [
       NavigationDestination(icon: Icon(Icons.download_outlined), selectedIcon: Icon(Icons.download), label: '下载'),
       NavigationDestination(icon: Icon(Icons.folder_outlined), selectedIcon: Icon(Icons.folder), label: '已下载'),
+      NavigationDestination(icon: Icon(Icons.bookmark_outline), selectedIcon: Icon(Icons.bookmark), label: '收藏'),
       NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: '设置'),
     ];
     if (floatingNav) {
@@ -141,6 +145,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     final pages = [
       DownloadPage(key: downloadKey, onClearClipboard: () => lastAutoClip = ''),
       DownloadedPage(key: downloadedKey),
+      FavoritesPage(key: favoritesKey, onDownloaded: () => downloadedKey.currentState?.loadFiles()),
       SettingsPage(
         onAutoClipboardEnabled: checkAutoClipboard,
         floatingNav: floatingNav,

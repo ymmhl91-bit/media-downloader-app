@@ -48,7 +48,9 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         const val REQ_PICK_DIR = 4812
+        const val REQ_X_LOGIN = 4813
     }
+    private var pendingLoginResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -204,6 +206,49 @@ class MainActivity : FlutterActivity() {
                             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                             startActivityForResult(intent, REQ_PICK_DIR)
                         }
+                        "xLogin" -> {
+                            pendingLoginResult?.error("CANCELLED", "已有登录页正在打开", null)
+                            pendingLoginResult = result
+                            try {
+                                startActivityForResult(Intent(this@MainActivity, XLoginActivity::class.java), REQ_X_LOGIN)
+                            } catch (e: Exception) {
+                                pendingLoginResult = null
+                                result.error("LOGIN_ERROR", e.message, null)
+                            }
+                        }
+                        "xSession" -> {
+                            pool.execute {
+                                try {
+                                    val s = XWeb.session(this@MainActivity)
+                                    runOnUiThread { result.success(s) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("X_SESSION_ERROR", e.message, null) }
+                                }
+                            }
+                        }
+                        "xLogout" -> {
+                            pool.execute {
+                                try {
+                                    XWeb.logout(this@MainActivity)
+                                    runOnUiThread { result.success(true) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("X_LOGOUT_ERROR", e.message, null) }
+                                }
+                            }
+                        }
+                        "xTimeline" -> {
+                            val kind = call.argument<String>("kind") ?: "bookmarks"
+                            val cursor = call.argument<String>("cursor") ?: ""
+                            val count = (call.argument<Number>("count") ?: 20).toInt().coerceIn(5, 40)
+                            pool.execute {
+                                try {
+                                    val r = XWeb.timeline(this@MainActivity, kind, cursor, count)
+                                    runOnUiThread { result.success(r) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("X_TIMELINE_ERROR", e.message, null) }
+                                }
+                            }
+                        }
                         else -> result.notImplemented()
                     }
                 }
@@ -213,6 +258,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_X_LOGIN) {
+            val r = pendingLoginResult
+            pendingLoginResult = null
+            val loggedIn = data?.getBooleanExtra("loggedIn", false) ?: false
+            r?.success(mapOf("loggedIn" to loggedIn, "ok" to (resultCode == Activity.RESULT_OK)))
+            return
+        }
         if (requestCode == REQ_PICK_DIR) {
             val r = pendingDirResult
             pendingDirResult = null

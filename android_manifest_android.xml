@@ -22,6 +22,12 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <activity
+            android:name=".XLoginActivity"
+            android:exported="false"
+            android:label="登录 X"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:windowSoftInputMode="adjustResize"/>
         <meta-data android:name="flutterEmbedding" android:value="2"/>
     </application>
 </manifest>
