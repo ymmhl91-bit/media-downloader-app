@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'favorites_page.dart';
+import 'platform_page.dart';
+import 'platform_service.dart';
 
 void main() => runApp(const MediaDownloaderApp());
 
@@ -143,7 +145,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      DownloadPage(key: downloadKey, onClearClipboard: () => lastAutoClip = ''),
+      DownloadPage(key: downloadKey, onClearClipboard: () => lastAutoClip = '', onPlatformDownloaded: () => downloadedKey.currentState?.loadFiles()),
       DownloadedPage(key: downloadedKey),
       FavoritesPage(key: favoritesKey, onDownloaded: () => downloadedKey.currentState?.loadFiles()),
       SettingsPage(
@@ -171,6 +173,9 @@ List<String> extractUrls(String text) {
 
 Future<List<MediaItem>> parseMediaUrl(String url) async {
   final out = <MediaItem>[];
+  if (isPlatformUrl(url)) {
+    throw Exception('请点右上角「多平台」入口解析该链接');
+  }
   final tw = RegExp(r'(?:twitter\.com|x\.com)/([^/]+)/status/(\d+)').firstMatch(url);
   if (tw != null) {
     final user = tw.group(1), id = tw.group(2);
@@ -258,8 +263,9 @@ Future<List<MediaItem>> parseMediaUrl(String url) async {
 }
 
 class DownloadPage extends StatefulWidget {
-  const DownloadPage({super.key, this.onClearClipboard});
+  const DownloadPage({super.key, this.onClearClipboard, this.onPlatformDownloaded});
   final VoidCallback? onClearClipboard;
+  final VoidCallback? onPlatformDownloaded;
   @override State<DownloadPage> createState() => _DownloadPageState();
 }
 class _DownloadPageState extends State<DownloadPage> {
@@ -382,6 +388,11 @@ class _DownloadPageState extends State<DownloadPage> {
   @override Widget build(BuildContext context) => Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 0), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
     Row(children: [
       Expanded(child: Text('媒体下载器', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold))),
+      TextButton.icon(
+        onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlatformPage(initialText: controller.text, onDownloaded: () => widget.onPlatformDownloaded?.call()))),
+        icon: const Icon(Icons.public, size: 18),
+        label: const Text('多平台'),
+      ),
       TextButton.icon(onPressed: paste, icon: const Icon(Icons.content_paste, size: 18), label: const Text('粘贴')),
       TextButton(onPressed: clearAll, child: const Text('全删')),
     ]),

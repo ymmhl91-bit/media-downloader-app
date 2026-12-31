@@ -49,8 +49,10 @@ class MainActivity : FlutterActivity() {
     companion object {
         const val REQ_PICK_DIR = 4812
         const val REQ_X_LOGIN = 4813
+        const val REQ_PLATFORM_LOGIN = 4814
     }
     private var pendingLoginResult: MethodChannel.Result? = null
+    private var pendingPlatformLoginResult: MethodChannel.Result? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -249,6 +251,84 @@ class MainActivity : FlutterActivity() {
                                 }
                             }
                         }
+                        "resolvePlatform" -> {
+                            val url = call.argument<String>("url") ?: ""
+                            val qn = (call.argument<Number>("qn") ?: 0).toInt()
+                            pool.execute {
+                                try {
+                                    val r = PlatformResolver.resolve(this@MainActivity, url, qn)
+                                    runOnUiThread { result.success(r) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("PLATFORM_RESOLVE_ERROR", e.message ?: "解析失败", null) }
+                                }
+                            }
+                        }
+                        "platformDownload" -> {
+                            val url = call.argument<String>("url") ?: ""
+                            val name = call.argument<String>("name") ?: defaultName(url)
+                            val hdr = HashMap<String, String>()
+                            (call.argument<Map<String, Any?>>("headers") ?: emptyMap()).forEach { (k, v) ->
+                                if (v != null) hdr[k] = v.toString()
+                            }
+                            val segs = call.argument<List<String>>("segments") ?: emptyList()
+                            pool.execute {
+                                try {
+                                    val r = PlatformDownloader.download(this@MainActivity, url, name, hdr, segs)
+                                    runOnUiThread { result.success(r) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("PLATFORM_DOWNLOAD_ERROR", e.message ?: "下载失败", null) }
+                                }
+                            }
+                        }
+                        "platformLogin" -> {
+                            val platform = call.argument<String>("platform") ?: "bilibili"
+                            pendingPlatformLoginResult?.error("CANCELLED", "已有登录页正在打开", null)
+                            pendingPlatformLoginResult = result
+                            try {
+                                val it = Intent(this@MainActivity, PlatformLoginActivity::class.java)
+                                it.putExtra(PlatformLoginActivity.EXTRA_PLATFORM, platform)
+                                startActivityForResult(it, REQ_PLATFORM_LOGIN)
+                            } catch (e: Exception) {
+                                pendingPlatformLoginResult = null
+                                result.error("LOGIN_ERROR", e.message, null)
+                            }
+                        }
+                        "platformSession" -> {
+                            val platform = call.argument<String>("platform") ?: "bilibili"
+                            pool.execute {
+                                try {
+                                    val r = PlatformFav.session(this@MainActivity, platform)
+                                    runOnUiThread { result.success(r) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("PLATFORM_SESSION_ERROR", e.message, null) }
+                                }
+                            }
+                        }
+                        "platformFavList" -> {
+                            val platform = call.argument<String>("platform") ?: "bilibili"
+                            val kind = call.argument<String>("kind") ?: "fav"
+                            val folderId = call.argument<String>("folderId") ?: ""
+                            val page = (call.argument<Number>("page") ?: 1).toInt()
+                            pool.execute {
+                                try {
+                                    val r = PlatformFav.favList(this@MainActivity, platform, kind, folderId, page)
+                                    runOnUiThread { result.success(r) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("PLATFORM_FAV_ERROR", e.message, null) }
+                                }
+                            }
+                        }
+                        "platformLogout" -> {
+                            val platform = call.argument<String>("platform") ?: "bilibili"
+                            pool.execute {
+                                try {
+                                    PlatformFav.logout(this@MainActivity, platform)
+                                    runOnUiThread { result.success(true) }
+                                } catch (e: Exception) {
+                                    runOnUiThread { result.error("PLATFORM_LOGOUT_ERROR", e.message, null) }
+                                }
+                            }
+                        }
                         else -> result.notImplemented()
                     }
                 }
@@ -256,8 +336,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** 供平台下载器复用：按当前保存目录/MediaStore 打开输出流。 */
+    fun openDownloadStreamInternal(name: String): Pair<Uri, OutputStream> = openDownloadStream(name)
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PLATFORM_LOGIN) {
+            val r = pendingPlatformLoginResult
+            pendingPlatformLoginResult = null
+            val platform = data?.getStringExtra("platform") ?: ""
+            r?.success(mapOf("ok" to (resultCode == Activity.RESULT_OK), "platform" to platform))
+            return
+        }
         if (requestCode == REQ_X_LOGIN) {
             val r = pendingLoginResult
             pendingLoginResult = null
