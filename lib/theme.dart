@@ -144,7 +144,6 @@ ThemeData buildAppTheme() {
       labelStyle: const TextStyle(fontSize: 12, color: AppColors.textPrimary),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppRadius.pill)),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 0),
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
     ),
     snackBarTheme: SnackBarThemeData(
       backgroundColor: AppColors.cardHigh,

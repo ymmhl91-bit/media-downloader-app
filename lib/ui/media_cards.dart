@@ -81,7 +81,7 @@ class MediaCard extends StatelessWidget {
                 const SizedBox(height: 4),
                 Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: AppColors.textPrimary, height: 1.3)),
                 if (downloading)
-                  const Padding(padding: EdgeInsets.only(top: 6), child: LinearProgressIndicator(height: 3, minHeight: 3)),
+                  const Padding(padding: EdgeInsets.only(top: 6), child: LinearProgressIndicator(minHeight: 3)),
               ],
             ),
           ),
@@ -171,7 +171,7 @@ class GridMediaTile extends StatelessWidget {
             ],
           ),
           if (selected)
-            const Positioned(
+            Positioned(
               top: 4,
               left: 4,
               child: Container(
