@@ -27,6 +27,12 @@ object XWeb {
     private const val BEARER = "AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA"
     private const val UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
+    // 内置回退 queryId（从 x.com 前端 JS 动态提取失败时使用；失效时会自动重抓）
+    private val FALLBACK_QID = mapOf(
+        "Bookmarks" to "RV1g3b8n_SGOHwkqKYSCFw",
+        "Likes" to "JR2gceKucIKcVNB_9JkhsA"
+    )
+
     private const val DEFAULT_FEATURES = "{\"rweb_tipjar_consumption_enabled\":true," +
             "\"responsive_web_graphql_exclude_directive_enabled\":true," +
             "\"verified_phone_label_enabled\":false," +
@@ -424,6 +430,9 @@ object XWeb {
             if (cached.isNotEmpty() && System.currentTimeMillis() - ts < 6L * 3600L * 1000L) return cached
         }
         val found = scrapeOp(ctx, op)
+        if (found.qid.isEmpty() && FALLBACK_QID.containsKey(op)) {
+            return FALLBACK_QID[op] ?: ""
+        }
         if (found.qid.isNotEmpty()) {
             p.edit()
                 .putString("x_qid_$op", found.qid)
@@ -461,9 +470,10 @@ object XWeb {
         val sorted = urls.sortedByDescending {
             if (it.contains("/main.")) 2 else if (it.contains("/shared")) 1 else 0
         }
+        val deadline = System.currentTimeMillis() + 45000L
         var tried = 0
         for (u in sorted) {
-            if (tried >= 16) break
+            if (tried >= 16 || System.currentTimeMillis() > deadline) break
             tried++
             val jsBody = try {
                 val r = request(ctx, u, mapOf("User-Agent" to UA_DESKTOP, "Accept" to "*/*"), 25000)

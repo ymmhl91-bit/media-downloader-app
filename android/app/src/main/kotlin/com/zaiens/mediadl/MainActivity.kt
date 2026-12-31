@@ -282,7 +282,13 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun proxy(): Proxy? {
-        val cfg = prefs.getString("proxy_url", "")?.trim().orEmpty()
+        var cfg = prefs.getString("proxy_url", "")?.trim().orEmpty()
+        if (cfg.isEmpty()) {
+            try {
+                val fp = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                cfg = fp.getString("flutter.proxy_url", "")?.trim().orEmpty()
+            } catch (_: Exception) { }
+        }
         if (cfg.isNotEmpty()) {
             try {
                 val s = if (cfg.contains("://")) cfg else "http://$cfg"
