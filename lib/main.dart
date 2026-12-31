@@ -985,7 +985,7 @@ class _SettingsPageState extends State<SettingsPage> {
       title: '设置',
       subtitle: '剪贴板 · 代理 · 目录 · 更新',
       gradient: const [Color(0xFF1E3A5F), Color(0xFF141B29)],
-      trailing: const PillTag(label: 'v1.7.0', color: AppColors.accent),
+      trailing: const PillTag(label: 'v1.7.1', color: AppColors.accent),
     ),
     const SizedBox(height: AppSpacing.lg),
     _groupLabel('下载与剪贴板'),
@@ -1071,7 +1071,7 @@ class _SettingsPageState extends State<SettingsPage> {
       child: const ListTile(
         leading: Icon(Icons.info_outline),
         title: Text('关于'),
-        subtitle: Text('媒体下载器 v1.7.0\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
+        subtitle: Text('媒体下载器 v1.7.1\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
       ),
     ),
   ]);
