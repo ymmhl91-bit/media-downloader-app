@@ -8,6 +8,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'favorites_page.dart';
+import 'theme.dart';
+import 'ui/app_widgets.dart';
+import 'ui/media_cards.dart';
+import 'ui/platform_grid.dart';
 
 void main() => runApp(const MediaDownloaderApp());
 
@@ -51,7 +55,7 @@ class MediaDownloaderApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: '媒体下载器',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(useMaterial3: true, colorSchemeSeed: const Color(0xFF6366F1), brightness: Brightness.dark, scaffoldBackgroundColor: const Color(0xFF0B0F17)),
+    theme: buildAppTheme(),
     home: const HomeShell(),
   );
 }
@@ -116,16 +120,16 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (floatingNav) {
       return SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
           child: Material(
-            elevation: 14,
-            shadowColor: Colors.black54,
-            color: const Color(0xEE1A2232),
-            borderRadius: BorderRadius.circular(28),
+            elevation: 20,
+            shadowColor: Colors.black.withOpacity(0.45),
+            color: AppColors.bgElevated,
+            borderRadius: BorderRadius.circular(AppRadius.xl),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(28),
+              borderRadius: BorderRadius.circular(AppRadius.xl),
               child: NavigationBar(
-                backgroundColor: Colors.transparent,
+                backgroundColor: AppColors.bgElevated,
                 elevation: 0,
                 height: 64,
                 selectedIndex: index,
@@ -379,71 +383,143 @@ class _DownloadPageState extends State<DownloadPage> {
     ]));
   }
 
-  @override Widget build(BuildContext context) => Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 0), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    Row(children: [
-      Expanded(child: Text('媒体下载器', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold))),
-      TextButton.icon(onPressed: paste, icon: const Icon(Icons.content_paste, size: 18), label: const Text('粘贴')),
-      TextButton(onPressed: clearAll, child: const Text('全删')),
-    ]),
-    const SizedBox(height: 8),
-    TextField(controller: controller, maxLines: 4, onChanged: (_) => setState(() {}), decoration: const InputDecoration(labelText: '粘贴媒体链接', hintText: '支持 Twitter/X、Bluesky、图片/GIF 直链，可多行粘贴', border: OutlineInputBorder(), isDense: true)),
-    const SizedBox(height: 8),
-    Row(children: [
-      Text('已识别 ${recognized.length} 个链接', style: const TextStyle(color: Colors.grey, fontSize: 12)),
-      const Spacer(),
-      FilledButton.icon(onPressed: busy ? null : parseUrls, icon: const Icon(Icons.search, size: 18), label: const Text('解析链接')),
-      const SizedBox(width: 8),
-      ElevatedButton.icon(
-        onPressed: items.isEmpty ? null : downloadBatch,
-        icon: const Icon(Icons.download, size: 18),
-        label: Text(manage ? '下载所选(${selected.length})' : '下载'),
-      ),
-    ]),
-    if (busy) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
-    if (logText.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(logText, style: TextStyle(fontSize: 12, color: logText.contains('失败') ? Colors.orangeAccent : Colors.greenAccent))),
-    if (items.isNotEmpty)
-      Padding(padding: const EdgeInsets.only(top: 6), child: Row(children: [
-        TextButton(onPressed: () => setState(() { manage = !manage; if (!manage) selected.clear(); }), child: Text(manage ? '完成' : '多选')),
-        if (manage) ...[
-          TextButton(onPressed: () => setState(() { selected.clear(); selected.addAll(List.generate(items.length, (i) => i)); }), child: const Text('全选')),
-          TextButton(onPressed: () => setState(() { final s = <int>{}; for (var i = 0; i < items.length; i++) { if (!selected.contains(i)) s.add(i); } selected..clear()..addAll(s); }), child: const Text('反选')),
-          TextButton(onPressed: selected.isEmpty ? null : () => setState(() { items.removeWhere((it) => selected.contains(items.indexOf(it))); selected.clear(); }), child: const Text('移除所选')),
-        ]
-      ])),
-    const SizedBox(height: 4),
-    Expanded(child: items.isEmpty
-        ? const Center(child: Text('解析后显示媒体预览卡片', style: TextStyle(color: Colors.grey)))
-        : ListView.builder(itemCount: items.length, itemBuilder: (_, i) {
+  void toggleSelect(int i) {
+    setState(() {
+      if (selected.contains(i)) { selected.remove(i); } else { selected.add(i); }
+    });
+  }
+
+  List<PlatformEntry> get platformEntries => [
+    PlatformEntry(id: 'x', name: 'X / Twitter', subtitle: '推文图片 · 视频 · GIF', icon: Icons.close, accent: const Color(0xFFE7E9EA), onTap: () => toast('把 X 推文链接粘贴到上方输入框即可解析')),
+    PlatformEntry(id: 'bluesky', name: 'Bluesky', subtitle: '图片 · 视频直链解析', icon: Icons.cloud_outlined, accent: AppColors.accent, onTap: () => toast('把 Bluesky 帖子链接粘贴到上方输入框即可解析')),
+    PlatformEntry(id: 'direct', name: '直链媒体', subtitle: 'MP4 · GIF · JPG · PNG · WebP', icon: Icons.link, accent: AppColors.primary, onTap: () => toast('把媒体直链粘贴到上方输入框即可解析')),
+    PlatformEntry(id: 'more', name: '更多平台', subtitle: '抖音 · TikTok · B站 · YouTube', icon: Icons.public, accent: AppColors.textMuted, enabled: false),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final list = List.generate(items.length, (i) => i);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
+      children: [
+        GradientHeader(
+          title: '媒体下载器',
+          subtitle: '粘贴链接 · 一键解析 · 保存到本地相册',
+          trailing: RoundIconAction(icon: Icons.content_paste, tooltip: '粘贴', onTap: paste),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AppSearchField(
+                controller: controller,
+                label: '粘贴媒体链接',
+                hint: '支持 Twitter/X、Bluesky、图片/GIF 直链，可多行粘贴',
+                trailingIcon: Icons.link,
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Row(children: [
+                PillTag(label: '已识别 ${recognized.length} 个链接', color: AppColors.accent, icon: Icons.link),
+                const Spacer(),
+                TextButton(onPressed: clearAll, child: const Text('全删')),
+              ]),
+              const SizedBox(height: AppSpacing.xs),
+              Row(children: [
+                Expanded(child: FilledButton.icon(onPressed: busy ? null : parseUrls, icon: const Icon(Icons.auto_awesome, size: 18), label: const Text('解析链接'))),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(child: OutlinedButton.icon(
+                  onPressed: items.isEmpty ? null : downloadBatch,
+                  icon: const Icon(Icons.download, size: 18),
+                  label: Text(manage ? '下载所选(${selected.length})' : '全部下载', maxLines: 1, overflow: TextOverflow.ellipsis),
+                )),
+              ]),
+              if (busy) const Padding(padding: EdgeInsets.only(top: 10), child: LinearProgressIndicator()),
+              if (logText.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(logText, style: TextStyle(fontSize: 12, color: logText.contains('失败') ? AppColors.warning : AppColors.success)),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: AppSpacing.lg),
+        SurfaceCard(
+          padding: const EdgeInsets.all(AppSpacing.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SectionHeader(title: '支持平台'),
+              PlatformGrid(entries: platformEntries),
+            ],
+          ),
+        ),
+        const SizedBox(height: AppSpacing.lg),
+        if (items.isNotEmpty) ...[
+          SectionHeader(
+            title: '解析结果',
+            count: items.length,
+            action: Row(mainAxisSize: MainAxisSize.min, children: [
+              TextButton(onPressed: () => setState(() { manage = !manage; if (!manage) selected.clear(); }), child: Text(manage ? '完成' : '多选')),
+              if (manage) ...[
+                TextButton(onPressed: () => setState(() { selected.clear(); selected.addAll(List.generate(items.length, (i) => i)); }), child: const Text('全选')),
+                TextButton(onPressed: () => setState(() { final s = <int>{}; for (var i = 0; i < items.length; i++) { if (!selected.contains(i)) s.add(i); } selected..clear()..addAll(s); }), child: const Text('反选')),
+                TextButton(onPressed: selected.isEmpty ? null : () => setState(() { items.removeWhere((it) => selected.contains(items.indexOf(it))); selected.clear(); }), child: const Text('移除所选')),
+              ],
+            ]),
+          ),
+        ],
+        if (items.isEmpty)
+          const Padding(
+            padding: EdgeInsets.only(top: 24),
+            child: EmptyStateView(
+              icon: Icons.perm_media_outlined,
+              title: '还没有解析结果',
+              description: '在上方粘贴链接后点击「解析链接」，媒体预览卡片会显示在这里',
+            ),
+          )
+        else
+          ...list.map((i) {
             final it = items[i];
-            return Card(color: const Color(0xFF151C28), margin: const EdgeInsets.only(bottom: 10), child: InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: () { if (manage) { setState(() { if (selected.contains(i)) { selected.remove(i); } else { selected.add(i); } }); } else { previewItem(it); } },
-              onLongPress: () => itemMenu(i),
-              child: Padding(padding: const EdgeInsets.all(10), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                if (manage) Checkbox(value: selected.contains(i), onChanged: (_) => setState(() { if (selected.contains(i)) { selected.remove(i); } else { selected.add(i); } })),
-                ClipRRect(borderRadius: BorderRadius.circular(8), child: SizedBox(width: 76, height: 76, child: ThumbView(url: it.thumb))),
-                const SizedBox(width: 10),
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(children: [Chip(label: Text(it.typeLabel, style: const TextStyle(fontSize: 11)), visualDensity: VisualDensity.compact, padding: EdgeInsets.zero, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap), const SizedBox(width: 8), Expanded(child: Text(it.status, style: TextStyle(fontSize: 12, color: it.status == '已完成' ? Colors.greenAccent : (it.status.contains('失败') ? Colors.redAccent : Colors.grey))))]),
-                  Text(it.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
-                  if (it.downloading) const Padding(padding: EdgeInsets.only(top: 6), child: LinearProgressIndicator()),
-                ])),
-                IconButton(onPressed: it.downloading ? null : () => downloadOne(i), icon: Icon(it.status == '已完成' ? Icons.check_circle : Icons.download, color: it.status == '已完成' ? Colors.greenAccent : Colors.lightBlueAccent)),
-              ])),
-            ));
-          })),
-  ]));
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Row(
+                children: [
+                  if (manage)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Checkbox(value: selected.contains(i), onChanged: (_) => toggleSelect(i)),
+                    ),
+                  Expanded(
+                    child: MediaCard(
+                      url: it.url,
+                      thumb: it.thumb,
+                      typeLabel: it.typeLabel,
+                      title: it.title,
+                      status: it.status,
+                      downloading: it.downloading,
+                      onTap: () { if (manage) { toggleSelect(i); } else { previewItem(it); } },
+                      onLongPress: () => itemMenu(i),
+                      onDownload: it.downloading ? null : () => downloadOne(i),
+                      onMenu: () => itemMenu(i),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+      ],
+    );
+  }
 }
 
 class ThumbView extends StatelessWidget {
   const ThumbView({super.key, required this.url});
   final String url;
   @override Widget build(BuildContext context) {
-    if (url.isEmpty) return Container(color: const Color(0xFF1E293B), child: const Icon(Icons.image, color: Colors.grey));
+    if (url.isEmpty) return Container(color: AppColors.cardHigh, child: const Icon(Icons.image, color: AppColors.textMuted));
     return FutureBuilder<Uint8List>(
       future: thumbCache[url] != null ? Future.value(thumbCache[url]) : nativeGetBytes(url).then((b) { thumbCache[url] = b; return b; }),
       builder: (_, snap) {
-        if (snap.hasData) return Image.memory(snap.data!, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image));
+        if (snap.hasData) return Image.memory(snap.data!, fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, color: AppColors.textMuted));
         return const Center(child: CircularProgressIndicator(strokeWidth: 2));
       },
     );
@@ -525,7 +601,7 @@ class _DownloadedPageState extends State<DownloadedPage> {
   void snack(String m) { if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m))); }
 
   Future<void> deleteOne(DownloadedEntry e) async {
-    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(title: const Text('删除文件'), content: Text('确定删除 ${e.name} 吗？删除后无法恢复。'), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')), TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('删除', style: TextStyle(color: Colors.redAccent)))]));
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(title: const Text('删除文件'), content: Text('确定删除 ${e.name} 吗？删除后无法恢复。'), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')), TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('删除', style: TextStyle(color: AppColors.danger)))]));
     if (ok != true) return;
     await channel.invokeMethod('deleteDownloads', {'uris': [e.uri]});
     await loadFiles();
@@ -558,7 +634,7 @@ class _DownloadedPageState extends State<DownloadedPage> {
       ListTile(leading: const Icon(Icons.drive_file_rename_outline), title: const Text('改名'), onTap: () { Navigator.pop(c); renameOne(e); }),
       ListTile(leading: Icon(isArchived ? Icons.unarchive : Icons.archive), title: Text(isArchived ? '恢复（取消归档）' : '归档'), subtitle: isArchived ? null : const Text('从列表隐藏，可在归档箱中恢复'), onTap: () { Navigator.pop(c); archiveOne(e); }),
       if (e.isVideo) ListTile(leading: const Icon(Icons.transform), title: const Text('转换'), subtitle: const Text('支持转为 GIF 动图'), onTap: () { Navigator.pop(c); openConvertDialog(e); }),
-      ListTile(leading: const Icon(Icons.delete, color: Colors.redAccent), title: const Text('删除', style: TextStyle(color: Colors.redAccent)), onTap: () { Navigator.pop(c); deleteOne(e); }),
+      ListTile(leading: const Icon(Icons.delete, color: AppColors.danger), title: const Text('删除', style: TextStyle(color: AppColors.danger)), onTap: () { Navigator.pop(c); deleteOne(e); }),
     ])));
   }
 
@@ -579,7 +655,7 @@ class _DownloadedPageState extends State<DownloadedPage> {
       return SafeArea(child: Padding(padding: EdgeInsets.only(bottom: MediaQuery.of(c).viewInsets.bottom, left: 16, right: 16, top: 12), child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         const Text('格式转换', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         const SizedBox(height: 4),
-        Text('源文件：${e.name}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        Text('源文件：${e.name}', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AppColors.textSecondary, fontSize: 12)),
         const SizedBox(height: 10),
         ListTile(leading: const Icon(Icons.gif_box), title: const Text('转换为 GIF 动图'), subtitle: const Text('本地抽帧 + 自适应调色板编码，无需联网'), trailing: const Icon(Icons.chevron_right), onTap: () { Navigator.pop(c); openGifParams(e); }),
         ListTile(leading: const Icon(Icons.more_horiz), title: const Text('更多格式（后续更新）'), enabled: false),
@@ -597,7 +673,7 @@ class _DownloadedPageState extends State<DownloadedPage> {
     await showDialog(context: context, builder: (c) => StatefulBuilder(builder: (c, setD) => AlertDialog(
       title: const Text('GIF 转换参数'),
       content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const Text('结束秒数填 0 表示到视频末尾，最多前 20 秒。', style: TextStyle(fontSize: 12, color: Colors.grey)),
+        const Text('结束秒数填 0 表示到视频末尾，最多前 20 秒。', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
         const SizedBox(height: 10),
         Row(children: [Expanded(child: TextField(controller: startCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '开始(秒)', border: OutlineInputBorder(), isDense: true))), const SizedBox(width: 8), Expanded(child: TextField(controller: endCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: '结束(秒,0=末尾)', border: OutlineInputBorder(), isDense: true)))]),
         const SizedBox(height: 8),
@@ -642,49 +718,63 @@ class _DownloadedPageState extends State<DownloadedPage> {
     }
   }
 
-  Widget itemMenuBtn(DownloadedEntry e) => IconButton(icon: const Icon(Icons.more_vert, size: 20), tooltip: '工具', onPressed: () => showTools(e));
+  Widget itemMenuBtn(DownloadedEntry e) => RoundIconAction(icon: Icons.more_vert, tooltip: '工具', onTap: () => showTools(e));
 
   Widget buildListTile(DownloadedEntry e) {
-    return Card(color: const Color(0xFF151C28), margin: const EdgeInsets.only(bottom: 8), child: InkWell(
-      onTap: () { if (manage) { toggleSel(e); } else { openEntry(e); } },
-      child: Padding(padding: const EdgeInsets.all(8), child: Row(children: [
-        if (manage) Checkbox(value: selected.contains(e.uri), onChanged: (_) => toggleSel(e)),
-        ClipRRect(borderRadius: BorderRadius.circular(8), child: SizedBox(width: 68, height: 68, child: LocalThumb(uri: e.uri, maxDim: 200, isVideo: e.isVideo, fit: BoxFit.cover))) ,
-        const SizedBox(width: 10),
-        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(e.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
-          const SizedBox(height: 4),
-          Row(children: [Icon(e.isVideo ? Icons.movie : Icons.image, size: 14, color: Colors.grey), const SizedBox(width: 4), Text(fmtSize(e.size), style: const TextStyle(fontSize: 11, color: Colors.grey))]),
-        ])),
-        itemMenuBtn(e),
-      ])),
-    ));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: SurfaceCard(
+        padding: const EdgeInsets.all(AppSpacing.sm),
+        onTap: () { if (manage) { toggleSel(e); } else { openEntry(e); } },
+        child: Row(children: [
+          if (manage) Checkbox(value: selected.contains(e.uri), onChanged: (_) => toggleSel(e)),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            child: SizedBox(
+              width: 68,
+              height: 68,
+              child: Stack(fit: StackFit.expand, children: [
+                LocalThumb(uri: e.uri, maxDim: 200, isVideo: e.isVideo, fit: BoxFit.cover),
+                if (e.isVideo) const Center(child: Icon(Icons.play_circle_fill, color: Colors.white70, size: 26)),
+              ]),
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(e.name, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13, color: AppColors.textPrimary, height: 1.3)),
+            const SizedBox(height: 5),
+            Row(children: [
+              PillTag(label: e.isVideo ? '视频' : (e.isGif ? 'GIF' : '图片'), color: e.isVideo ? AppColors.primary : AppColors.accent),
+              const SizedBox(width: 6),
+              Icon(e.isVideo ? Icons.movie : Icons.image, size: 12, color: AppColors.textMuted),
+              const SizedBox(width: 3),
+              Text(fmtSize(e.size), style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+            ]),
+          ])),
+          itemMenuBtn(e),
+        ]),
+      ),
+    );
   }
 
   Widget buildGridTile(DownloadedEntry e) {
-    return Card(color: const Color(0xFF151C28), clipBehavior: Clip.antiAlias, child: InkWell(
+    return GridMediaTile(
+      uri: e.uri,
+      name: e.name,
+      sizeLabel: fmtSize(e.size),
+      isVideo: e.isVideo,
+      isGif: e.isGif,
+      selected: manage && selected.contains(e.uri),
       onTap: () { if (manage) { toggleSel(e); } else { openEntry(e); } },
-      child: Stack(children: [
-        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Expanded(child: Stack(fit: StackFit.expand, children: [
-            LocalThumb(uri: e.uri, maxDim: 360, isVideo: e.isVideo, fit: BoxFit.cover),
-            if (e.isVideo) const Center(child: Icon(Icons.play_circle_fill, color: Colors.white70, size: 36)),
-          ])),
-          Padding(padding: const EdgeInsets.fromLTRB(8, 6, 8, 8), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
-            Text(fmtSize(e.size), style: const TextStyle(fontSize: 10, color: Colors.grey)),
-          ])),
-        ]),
-        if (manage) Positioned(top: 4, left: 4, child: Container(color: Colors.black45, child: Checkbox(value: selected.contains(e.uri), onChanged: (_) => toggleSel(e)))),
-        Positioned(top: 0, right: 0, child: Container(decoration: const BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.only(bottomLeft: Radius.circular(10))), child: itemMenuBtn(e))),
-      ]),
-    ));
+      onCheck: () => toggleSel(e),
+      onMenu: () => showTools(e),
+    );
   }
 
   void toggleSel(DownloadedEntry e) => setState(() { if (selected.contains(e.uri)) { selected.remove(e.uri); } else { selected.add(e.uri); } });
 
   Future<void> deleteSelected() async {
-    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(title: const Text('批量删除'), content: Text('确定删除选中的 ${selected.length} 个文件吗？'), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')), TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('删除'))]));
+    final ok = await showDialog<bool>(context: context, builder: (c) => AlertDialog(title: const Text('批量删除'), content: Text('确定删除选中的 ${selected.length} 个文件吗？'), actions: [TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')), TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('删除', style: TextStyle(color: AppColors.danger)))]));
     if (ok != true) return;
     await channel.invokeMethod('deleteDownloads', {'uris': selected.toList()});
     selected.clear();
@@ -694,53 +784,63 @@ class _DownloadedPageState extends State<DownloadedPage> {
 
   @override Widget build(BuildContext context) {
     final list = shown;
-    return Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+    return Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 0), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Row(children: [
-        Expanded(child: Text(showArchive ? '归档箱' : '已下载', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold))),
-        IconButton(
+        Expanded(child: Text(showArchive ? '归档箱' : '已下载', style: Theme.of(context).textTheme.headlineSmall)),
+        RoundIconAction(
+          icon: showArchive ? Icons.unarchive : Icons.archive_outlined,
           tooltip: showArchive ? '返回已下载列表' : '归档箱（恢复已隐藏文件）',
-          onPressed: () => setState(() { showArchive = !showArchive; manage = false; selected.clear(); }),
-          icon: Icon(showArchive ? Icons.unarchive : Icons.archive_outlined, color: showArchive ? Colors.amberAccent : null),
+          active: showArchive,
+          onTap: () => setState(() { showArchive = !showArchive; manage = false; selected.clear(); }),
         ),
-        IconButton(tooltip: gridMode ? '切换为列表布局' : '切换为双列网格布局', onPressed: () => setGrid(!gridMode), icon: Icon(gridMode ? Icons.view_list : Icons.grid_view)),
-        IconButton(onPressed: loadFiles, icon: const Icon(Icons.refresh)),
-        TextButton(onPressed: () => setState(() { manage = !manage; if (!manage) selected.clear(); }), child: Text(manage ? '完成' : '管理')),
+        const SizedBox(width: 8),
+        RoundIconAction(
+          icon: gridMode ? Icons.view_list : Icons.grid_view,
+          tooltip: gridMode ? '切换为列表布局' : '切换为双列网格布局',
+          active: gridMode,
+          onTap: () => setGrid(!gridMode),
+        ),
+        const SizedBox(width: 8),
+        RoundIconAction(icon: Icons.refresh, tooltip: '刷新', onTap: loadFiles),
       ]),
-      Text('当前目录：$dirLabel  ·  ${list.length} 个文件', style: const TextStyle(fontSize: 12, color: Colors.grey)),
       const SizedBox(height: 8),
       Row(children: [
-        ChoiceChip(label: const Text('全部'), selected: filter == 0, onSelected: (_) => setState(() => filter = 0)),
-        const SizedBox(width: 6),
-        ChoiceChip(label: const Text('视频'), selected: filter == 1, onSelected: (_) => setState(() => filter = 1)),
-        const SizedBox(width: 6),
-        ChoiceChip(label: const Text('图片/GIF'), selected: filter == 2, onSelected: (_) => setState(() => filter = 2)),
+        Expanded(child: Text('当前目录：$dirLabel  ·  ${list.length} 个文件', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary))),
+        TextButton(onPressed: () => setState(() { manage = !manage; if (!manage) selected.clear(); }), child: Text(manage ? '完成' : '管理')),
       ]),
+      const SizedBox(height: 6),
+      SegmentedPills(options: const ['全部', '视频', '图片/GIF'], value: filter, onChanged: (i) => setState(() => filter = i)),
       if (manage)
-        Padding(padding: const EdgeInsets.only(top: 4), child: Row(children: [
-          Text('已选 ${selected.length} 项', style: const TextStyle(fontSize: 12)),
+        Padding(padding: const EdgeInsets.only(top: 8), child: Row(children: [
+          PillTag(label: '已选 ${selected.length} 项', color: AppColors.primary),
           const Spacer(),
           TextButton(onPressed: selected.isEmpty ? null : () => channel.invokeMethod('shareFiles', {'uris': selected.toList()}), child: const Text('分享')),
-          TextButton(onPressed: selected.isEmpty ? null : deleteSelected, child: const Text('删除', style: TextStyle(color: Colors.redAccent))),
+          TextButton(onPressed: selected.isEmpty ? null : deleteSelected, child: const Text('删除', style: TextStyle(color: AppColors.danger))),
         ])),
-      const SizedBox(height: 6),
+      const SizedBox(height: 8),
       Expanded(child: loading
           ? const Center(child: CircularProgressIndicator())
-          : list.isEmpty ? Center(child: Text(showArchive ? '归档箱为空' : '暂无媒体文件', style: const TextStyle(color: Colors.grey)))
-          : RefreshIndicator(
-              onRefresh: loadFiles,
-              child: gridMode
-                  ? GridView.builder(
-                      padding: EdgeInsets.only(bottom: 96),
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 0.78),
-                      itemCount: list.length,
-                      itemBuilder: (_, i) => buildGridTile(list[i]),
-                    )
-                  : ListView.builder(
-                      padding: EdgeInsets.only(bottom: 96),
-                      itemCount: list.length,
-                      itemBuilder: (_, i) => buildListTile(list[i]),
-                    ),
-            )),
+          : list.isEmpty
+              ? EmptyStateView(
+                  icon: showArchive ? Icons.inventory_2_outlined : Icons.folder_open_outlined,
+                  title: showArchive ? '归档箱为空' : '暂无媒体文件',
+                  description: showArchive ? '被归档的文件会出现在这里，可随时恢复显示' : '在下载页解析并下载媒体后，文件会显示在这里',
+                )
+              : RefreshIndicator(
+                  onRefresh: loadFiles,
+                  child: gridMode
+                      ? GridView.builder(
+                          padding: const EdgeInsets.only(bottom: 110),
+                          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, crossAxisSpacing: 10, mainAxisSpacing: 10, childAspectRatio: 0.82),
+                          itemCount: list.length,
+                          itemBuilder: (_, i) => buildGridTile(list[i]),
+                        )
+                      : ListView.builder(
+                          padding: const EdgeInsets.only(bottom: 110),
+                          itemCount: list.length,
+                          itemBuilder: (_, i) => buildListTile(list[i]),
+                        ),
+                )),
     ]));
   }
 }
@@ -780,7 +880,7 @@ class _LocalThumbState extends State<LocalThumb> {
     if (snap.hasData && snap.data != null) return Image.memory(snap.data!, fit: widget.fit, gaplessPlayback: true, errorBuilder: (_, __, ___) => placeholder());
     return placeholder();
   });
-  Widget placeholder() => Container(color: const Color(0xFF1E293B), alignment: Alignment.center, child: Icon(widget.isVideo ? Icons.movie : Icons.image, color: Colors.grey));
+  Widget placeholder() => Container(color: AppColors.cardHigh, alignment: Alignment.center, child: Icon(widget.isVideo ? Icons.movie : Icons.image, color: AppColors.textMuted));
 }
 
 class SettingsPage extends StatefulWidget {
@@ -826,62 +926,107 @@ class _SettingsPageState extends State<SettingsPage> {
     final url = updateUrl ?? 'https://github.com/ymmhl91-bit/media-downloader-app/releases';
     await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
   }
+
+  Widget _groupLabel(String t) => Padding(
+    padding: const EdgeInsets.only(left: 4, bottom: 8, top: 4),
+    child: Text(t, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textSecondary, letterSpacing: 0.6)),
+  );
+
   @override
-  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.all(16), children: [
-    Text('设置', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
-    const SizedBox(height: 16),
-    Card(child: SwitchListTile(
-      title: const Text('自动检测剪贴板'),
-      subtitle: const Text('开启后回到本应用时自动读取剪贴板并解析链接。\n说明：Android 10+ 只允许前台应用读取剪贴板，无需额外危险权限弹窗，但系统可能显示“应用读取了剪贴板”提示。'),
-      value: autoClipboard,
-      onChanged: (v) async {
-        final p = await SharedPreferences.getInstance();
-        await p.setBool('auto_clipboard', v);
-        setState(() => autoClipboard = v);
-        if (v) {
-          try {
-            final clip = await channel.invokeMethod<String>('readClipboard') ?? '';
-            if (clip.trim().isNotEmpty && mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('剪贴板读取正常，回到下载页自动解析')));
-              widget.onAutoClipboardEnabled?.call();
+  Widget build(BuildContext context) => ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 120), children: [
+    GradientHeader(
+      title: '设置',
+      subtitle: '剪贴板 · 代理 · 目录 · 更新',
+      gradient: const [Color(0xFF1E3A5F), Color(0xFF141B29)],
+      trailing: const PillTag(label: 'v1.5.4', color: AppColors.accent),
+    ),
+    const SizedBox(height: AppSpacing.lg),
+    _groupLabel('下载与剪贴板'),
+    SurfaceCard(
+      padding: EdgeInsets.zero,
+      child: SwitchListTile(
+        title: const Text('自动检测剪贴板'),
+        subtitle: const Text('开启后回到本应用时自动读取剪贴板并解析链接。\n说明：Android 10+ 只允许前台应用读取剪贴板，无需额外危险权限弹窗，但系统可能显示“应用读取了剪贴板”提示。'),
+        value: autoClipboard,
+        onChanged: (v) async {
+          final p = await SharedPreferences.getInstance();
+          await p.setBool('auto_clipboard', v);
+          setState(() => autoClipboard = v);
+          if (v) {
+            try {
+              final clip = await channel.invokeMethod<String>('readClipboard') ?? '';
+              if (clip.trim().isNotEmpty && mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('剪贴板读取正常，回到下载页自动解析')));
+                widget.onAutoClipboardEnabled?.call();
+              }
+            } catch (e) {
+              if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('剪贴板读取失败：$e')));
             }
-          } catch (e) {
-            if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('剪贴板读取失败：$e')));
           }
-        }
-      },
-    )),
-    const SizedBox(height: 12),
-    Card(child: Padding(padding: const EdgeInsets.all(14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      const Text('网络代理（可选）', style: TextStyle(fontWeight: FontWeight.bold)),
-      const SizedBox(height: 8),
-      TextField(controller: proxy, decoration: const InputDecoration(hintText: '例如 127.0.0.1:7890 或 http://... / socks5://...', border: OutlineInputBorder(), isDense: true), onChanged: (v) async => (await SharedPreferences.getInstance()).setString('proxy_url', v.trim())),
-    ]))),
-    const SizedBox(height: 12),
-    Card(child: ListTile(
-      leading: const Icon(Icons.folder_open),
-      title: const Text('下载保存目录'),
-      subtitle: Text(dirInfo),
-      trailing: const Icon(Icons.chevron_right),
-      onTap: () async {
-        try {
-          final res = await channel.invokeMethod<Map>('pickDirectory');
-          if (res != null && mounted) setState(() => dirInfo = res['label']?.toString() ?? '自定义目录');
-        } catch (_) {}
-      },
-    )),
-    const SizedBox(height: 12),
-    Card(child: ListTile(
-      leading: Icon(updateUrl == null ? Icons.system_update_alt : Icons.new_releases, color: updateUrl == null ? null : Colors.greenAccent),
-      title: const Text('检查仓库更新'),
-      subtitle: Text(updateMessage),
-      trailing: checkingUpdate ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)) : IconButton(icon: Icon(updateUrl == null ? Icons.refresh : Icons.open_in_new), onPressed: updateUrl == null ? checkForUpdate : openUpdate),
-      onTap: checkingUpdate ? null : (updateUrl == null ? checkForUpdate : openUpdate),
-    )),
-    const SizedBox(height: 12),
-    Card(child: SwitchListTile(title: const Text('悬浮底栏效果'), subtitle: const Text('底部导航变为圆角悬浮样式'), value: widget.floatingNav, onChanged: (v) => widget.onFloatingNavChanged?.call(v))),
-    const SizedBox(height: 12),
-    const Card(child: ListTile(title: Text('关于'), subtitle: Text('媒体下载器 v1.4.0\nFlutter UI + Kotlin 原生桥接'))),
+        },
+      ),
+    ),
+    const SizedBox(height: AppSpacing.md),
+    SurfaceCard(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Row(children: [
+          Icon(Icons.wifi_tethering, size: 16, color: AppColors.accent),
+          SizedBox(width: 6),
+          Text('网络代理（可选）', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+        ]),
+        const SizedBox(height: 10),
+        TextField(controller: proxy, decoration: const InputDecoration(hintText: '例如 127.0.0.1:7890 或 http://... / socks5://...', isDense: true), onChanged: (v) async => (await SharedPreferences.getInstance()).setString('proxy_url', v.trim())),
+      ]),
+    ),
+    const SizedBox(height: AppSpacing.lg),
+    _groupLabel('存储'),
+    SurfaceCard(
+      padding: EdgeInsets.zero,
+      child: ListTile(
+        leading: const Icon(Icons.folder_open),
+        title: const Text('下载保存目录'),
+        subtitle: Text(dirInfo),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () async {
+          try {
+            final res = await channel.invokeMethod<Map>('pickDirectory');
+            if (res != null && mounted) setState(() => dirInfo = res['label']?.toString() ?? '自定义目录');
+          } catch (_) {}
+        },
+      ),
+    ),
+    const SizedBox(height: AppSpacing.lg),
+    _groupLabel('外观与更新'),
+    SurfaceCard(
+      padding: EdgeInsets.zero,
+      child: SwitchListTile(
+        title: const Text('悬浮底栏效果'),
+        subtitle: const Text('底部导航变为圆角悬浮样式'),
+        value: widget.floatingNav,
+        onChanged: (v) => widget.onFloatingNavChanged?.call(v),
+      ),
+    ),
+    const SizedBox(height: AppSpacing.md),
+    SurfaceCard(
+      padding: EdgeInsets.zero,
+      child: ListTile(
+        leading: Icon(updateUrl == null ? Icons.system_update_alt : Icons.new_releases, color: updateUrl == null ? null : AppColors.success),
+        title: const Text('检查仓库更新'),
+        subtitle: Text(updateMessage),
+        trailing: checkingUpdate ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2)) : IconButton(icon: Icon(updateUrl == null ? Icons.refresh : Icons.open_in_new), onPressed: updateUrl == null ? checkForUpdate : openUpdate),
+        onTap: checkingUpdate ? null : (updateUrl == null ? checkForUpdate : openUpdate),
+      ),
+    ),
+    const SizedBox(height: AppSpacing.lg),
+    SurfaceCard(
+      padding: EdgeInsets.zero,
+      child: const ListTile(
+        leading: Icon(Icons.info_outline),
+        title: Text('关于'),
+        subtitle: Text('媒体下载器 v1.5.4\nFlutter UI + Kotlin 原生桥接'),
+      ),
+    ),
   ]);
 }
 
