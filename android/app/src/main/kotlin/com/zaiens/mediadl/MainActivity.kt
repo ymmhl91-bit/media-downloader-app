@@ -45,6 +45,7 @@ class MainActivity : FlutterActivity() {
     private val prefs: SharedPreferences by lazy { getSharedPreferences("media_dl", Context.MODE_PRIVATE) }
     private var pendingDirResult: MethodChannel.Result? = null
     private var channel: MethodChannel? = null
+    private var progressChannel: MethodChannel? = null
 
     companion object {
         const val REQ_PICK_DIR = 4812
@@ -57,6 +58,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         flutterEngine?.dartExecutor?.binaryMessenger?.let { messenger ->
+            progressChannel = MethodChannel(messenger, "com.zaiens.mediadl/progress")
             MethodChannel(messenger, channelName).also { ch ->
                 channel = ch
                 ch.setMethodCallHandler { call, result ->
@@ -75,11 +77,15 @@ class MainActivity : FlutterActivity() {
                         "download" -> {
                             val url = call.argument<String>("url") ?: ""
                             val name = call.argument<String>("name") ?: defaultName(url)
+                            val taskId = call.argument<String>("taskId")
                             pool.execute {
+                                val rep = ProgressReporter(taskId) { emitDownloadProgress(it) }
                                 try {
-                                    val uriStr = saveMedia(url, name)
+                                    val uriStr = saveMedia(url, name, rep)
+                                    rep.finish(uriStr)
                                     runOnUiThread { result.success(mapOf("ok" to true, "uri" to uriStr, "name" to name)) }
                                 } catch (e: Exception) {
+                                    rep.fail(e.message ?: "下载失败")
                                     runOnUiThread { result.error("DOWNLOAD_ERROR", e.message, null) }
                                 }
                             }
@@ -271,11 +277,16 @@ class MainActivity : FlutterActivity() {
                                 if (v != null) hdr[k] = v.toString()
                             }
                             val segs = call.argument<List<String>>("segments") ?: emptyList()
+                            val taskId = call.argument<String>("taskId")
                             pool.execute {
+                                val rep = ProgressReporter(taskId) { emitDownloadProgress(it) }
                                 try {
-                                    val r = PlatformDownloader.download(this@MainActivity, url, name, hdr, segs)
+                                    val r = PlatformDownloader.download(this@MainActivity, url, name, hdr, segs, rep)
+                                    val uriStr = r["uri"]?.toString() ?: ""
+                                    rep.finish(uriStr)
                                     runOnUiThread { result.success(r) }
                                 } catch (e: Exception) {
+                                    rep.fail(e.message ?: "下载失败")
                                     runOnUiThread { result.error("PLATFORM_DOWNLOAD_ERROR", e.message ?: "下载失败", null) }
                                 }
                             }
@@ -480,16 +491,30 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun saveMedia(url: String, name: String): String {
-        return if (url.contains(".m3u8")) saveHls(url, name) else {
+    /** 原生→Dart 下载进度事件（仅带 taskId 的调用会产生事件）。 */
+    private fun emitDownloadProgress(map: Map<String, Any?>) {
+        runOnUiThread {
+            try {
+                progressChannel?.invokeMethod("onDownloadProgress", map)
+            } catch (_: Exception) { }
+        }
+    }
+
+    private fun saveMedia(url: String, name: String, rep: ProgressReporter? = null): String {
+        return if (url.contains(".m3u8")) saveHls(url, name, rep) else {
             val (uri, os) = openDownloadStream(name)
             try {
                 val c = openConnection(url)
                 if (c.responseCode !in 200..299) throw Exception("HTTP ${c.responseCode}")
+                rep?.addTotal(c.contentLengthLong)
+                rep?.setStage("downloading")
                 val input = c.inputStream
                 val buf = ByteArray(65536)
                 var n: Int
-                while (input.read(buf).also { n = it } > 0) os.write(buf, 0, n)
+                while (input.read(buf).also { n = it } > 0) {
+                    os.write(buf, 0, n)
+                    rep?.addBytes(n.toLong())
+                }
                 input.close()
                 c.disconnect()
                 os.close()
@@ -501,7 +526,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun saveHls(masterUrl: String, name: String): String {
+    private fun saveHls(masterUrl: String, name: String, rep: ProgressReporter? = null): String {
         val master = String(httpGetBytes(masterUrl), Charsets.UTF_8)
         val lines = master.lines()
         val variants = mutableListOf<Pair<String, Long>>()
@@ -528,16 +553,24 @@ class MainActivity : FlutterActivity() {
         if (segs.isEmpty()) throw Exception("HLS 分片为空")
         val (uri, os) = openDownloadStream(name)
         try {
+            var idx = 0
             for (s in segs) {
+                idx++
+                rep?.setStage("分片 $idx/${segs.size}")
                 val c = openConnection(s)
                 if (c.responseCode !in 200..299) throw Exception("分片 HTTP ${c.responseCode}")
+                rep?.addTotal(c.contentLengthLong)
                 val input = c.inputStream
                 val buf = ByteArray(65536)
                 var n: Int
-                while (input.read(buf).also { n = it } > 0) os.write(buf, 0, n)
+                while (input.read(buf).also { n = it } > 0) {
+                    os.write(buf, 0, n)
+                    rep?.addBytes(n.toLong())
+                }
                 input.close()
                 c.disconnect()
             }
+            rep?.setStage("分片拼接")
             os.close()
             return uri.toString()
         } catch (e: Exception) {

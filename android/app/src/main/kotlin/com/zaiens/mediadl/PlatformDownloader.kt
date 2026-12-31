@@ -35,15 +35,19 @@ object PlatformDownloader {
         }
     }
 
-    private fun pipe(url: String, headers: Map<String, String>, proxy: java.net.Proxy?, out: OutputStream) {
+    private fun pipe(url: String, headers: Map<String, String>, proxy: java.net.Proxy?, out: OutputStream, rep: ProgressReporter? = null) {
         val c = open(url, headers, proxy)
         try {
             val code = c.responseCode
             if (code !in 200..299) throw Exception("HTTP $code（${url.take(80)}）")
+            rep?.addTotal(c.contentLengthLong)
             val input = c.inputStream
             val buf = ByteArray(65536)
             var n: Int
-            while (input.read(buf).also { n = it } > 0) out.write(buf, 0, n)
+            while (input.read(buf).also { n = it } > 0) {
+                out.write(buf, 0, n)
+                rep?.addBytes(n.toLong())
+            }
             input.close()
         } finally {
             try { c.disconnect() } catch (_: Exception) { }
@@ -70,9 +74,9 @@ object PlatformDownloader {
         return if (rel.startsWith("http")) rel else URL(URL(masterUrl), rel).toString()
     }
 
-    fun download(activity: MainActivity, url: String, name: String, headers: Map<String, String>, segments: List<String>): Map<String, Any?> {
+    fun download(activity: MainActivity, url: String, name: String, headers: Map<String, String>, segments: List<String>, rep: ProgressReporter? = null): Map<String, Any?> {
         if (url.contains(".m3u8") || url.contains("playlist.m3u8")) {
-            return downloadHls(activity, url, name, headers)
+            return downloadHls(activity, url, name, headers, rep)
         }
         val proxy = XWeb.proxyOf(activity)
         var uri: Uri? = null
@@ -83,7 +87,13 @@ object PlatformDownloader {
             val (u, out) = activity.openDownloadStreamInternal(targetName)
             uri = u; os = out
             val list = if (segments.isNotEmpty()) segments else listOf(url)
-            for (s in list) pipe(s, headers, proxy, os)
+            var idx = 0
+            for (s in list) {
+                idx++
+                if (list.size > 1) rep?.setStage("分片 $idx/${list.size}")
+                pipe(s, headers, proxy, os, rep)
+            }
+            if (list.size > 1) rep?.setStage("分片拼接")
             os.flush(); os.close()
             return mapOf("ok" to true, "uri" to u.toString(), "name" to targetName)
         } catch (e: Exception) {
@@ -93,8 +103,9 @@ object PlatformDownloader {
         }
     }
 
-    private fun downloadHls(activity: MainActivity, url: String, name: String, headers: Map<String, String>): Map<String, Any?> {
+    private fun downloadHls(activity: MainActivity, url: String, name: String, headers: Map<String, String>, rep: ProgressReporter? = null): Map<String, Any?> {
         val proxy = XWeb.proxyOf(activity)
+        rep?.setStage("解析 HLS 列表")
         val master = fetchText(url, headers, proxy)
         val mediaUrl = if (master.contains("#EXT-X-STREAM-INF")) pickVariant(url, master) else url
         val playlist = if (mediaUrl == url) master else fetchText(mediaUrl, headers, proxy)
@@ -109,7 +120,13 @@ object PlatformDownloader {
         try {
             val (u, out) = activity.openDownloadStreamInternal(targetName)
             uri = u; os = out
-            for (s in segs) pipe(s, headers, proxy, os)
+            var idx = 0
+            for (s in segs) {
+                idx++
+                rep?.setStage("分片 $idx/${segs.size}")
+                pipe(s, headers, proxy, os, rep)
+            }
+            rep?.setStage("分片拼接")
             os.flush(); os.close()
             return mapOf("ok" to true, "uri" to u.toString(), "name" to targetName, "segments" to segs.size)
         } catch (e: Exception) {
