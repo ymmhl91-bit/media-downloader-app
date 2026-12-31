@@ -14,7 +14,7 @@ object PlatformFav {
 
     fun loginUrl(platform: String): String = when (platform) {
         "bilibili" -> "https://passport.bilibili.com/login"
-        "douyin" -> "https://www.douyin.com/"
+        "douyin" -> "https://www.douyin.com/user/self"
         "tiktok" -> "https://www.tiktok.com/login"
         else -> "https://www.bilibili.com"
     }
@@ -76,8 +76,39 @@ object PlatformFav {
         }
     }
 
+    private fun rawCookie(site: String): String {
+        return try {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val holder = ArrayList<String>()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try {
+                    val c = CookieManager.getInstance().getCookie(site) ?: ""
+                    if (c.isNotEmpty()) holder.add(c)
+                } catch (_: Exception) { }
+                latch.countDown()
+            }
+            latch.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            if (holder.isEmpty()) "" else holder[0]
+        } catch (_: Exception) { "" }
+    }
+
     private fun douyinSession(ctx: Context): Map<String, Any?> {
-        val ck = cookieMap(ctx, "douyin")
+        val ck = LinkedHashMap<String, String>()
+        ck.putAll(cookieMap(ctx, "douyin"))
+        // 兑底：直接读 .douyin.com 根域 Cookie（桌面站登录后 sessionid/sessionid_ss 常挂根域）
+        if (!ck.containsKey("sessionid") && !ck.containsKey("sessionid_ss")) {
+            for (site in listOf("https://www.douyin.com/", "https://www.douyin.com/user/self")) {
+                val raw = rawCookie(site)
+                for (part in raw.split(";")) {
+                    val kv = part.trim()
+                    val i = kv.indexOf('=')
+                    if (i > 0) {
+                        val k = kv.substring(0, i).trim()
+                        if (k.isNotEmpty() && !ck.containsKey(k)) ck[k] = kv.substring(i + 1).trim()
+                    }
+                }
+            }
+        }
         val has = ck.containsKey("sessionid") || ck.containsKey("sessionid_ss")
         return mapOf("platform" to "douyin", "loggedIn" to has, "note" to if (has) "已登录抖音（网页会话）" else "未登录抖音")
     }
