@@ -23,6 +23,12 @@
             </intent-filter>
         </activity>
         <activity
+            android:name=".PlatformLoginActivity"
+            android:exported="false"
+            android:label="平台登录"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:windowSoftInputMode="adjustResize"/>
+        <activity
             android:name=".XLoginActivity"
             android:exported="false"
             android:label="登录 X"

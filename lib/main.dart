@@ -8,6 +8,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'favorites_page.dart';
+import 'platform_page.dart';
+import 'platform_service.dart';
 import 'theme.dart';
 import 'ui/app_widgets.dart';
 import 'ui/media_cards.dart';
@@ -147,7 +149,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      DownloadPage(key: downloadKey, onClearClipboard: () => lastAutoClip = ''),
+      DownloadPage(key: downloadKey, onClearClipboard: () => lastAutoClip = '', onPlatformDownloaded: () => downloadedKey.currentState?.loadFiles()),
       DownloadedPage(key: downloadedKey),
       FavoritesPage(key: favoritesKey, onDownloaded: () => downloadedKey.currentState?.loadFiles()),
       SettingsPage(
@@ -175,6 +177,9 @@ List<String> extractUrls(String text) {
 
 Future<List<MediaItem>> parseMediaUrl(String url) async {
   final out = <MediaItem>[];
+  if (isPlatformUrl(url)) {
+    throw Exception('请点下方「多平台解析」入口解析该链接');
+  }
   final tw = RegExp(r'(?:twitter\.com|x\.com)/([^/]+)/status/(\d+)').firstMatch(url);
   if (tw != null) {
     final user = tw.group(1), id = tw.group(2);
@@ -262,8 +267,9 @@ Future<List<MediaItem>> parseMediaUrl(String url) async {
 }
 
 class DownloadPage extends StatefulWidget {
-  const DownloadPage({super.key, this.onClearClipboard});
+  const DownloadPage({super.key, this.onClearClipboard, this.onPlatformDownloaded});
   final VoidCallback? onClearClipboard;
+  final VoidCallback? onPlatformDownloaded;
   @override State<DownloadPage> createState() => _DownloadPageState();
 }
 class _DownloadPageState extends State<DownloadPage> {
@@ -309,6 +315,11 @@ class _DownloadPageState extends State<DownloadPage> {
   Future<void> parseUrls() async {
     final urls = recognized;
     if (urls.isEmpty) { toast('请先输入链接'); return; }
+    final platUrls = urls.where((u) => isPlatformUrl(u)).toList();
+    if (platUrls.isNotEmpty) {
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlatformPage(initialText: platUrls.first, onDownloaded: () => widget.onPlatformDownloaded?.call())));
+      return;
+    }
     if (busy) return;
     setState(() { busy = true; items.clear(); selected.clear(); manage = false; logText = '正在解析 ${urls.length} 个链接…'; });
     final result = <MediaItem>[];
@@ -389,11 +400,20 @@ class _DownloadPageState extends State<DownloadPage> {
     });
   }
 
+  void openMultiPlatform() {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlatformPage(initialText: controller.text, onDownloaded: () => widget.onPlatformDownloaded?.call())));
+  }
+
+  void openPlatformFav() {
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlatformFavPage()));
+  }
+
   List<PlatformEntry> get platformEntries => [
     PlatformEntry(id: 'x', name: 'X / Twitter', subtitle: '推文图片 · 视频 · GIF', icon: Icons.close, accent: const Color(0xFFE7E9EA), onTap: () => toast('把 X 推文链接粘贴到上方输入框即可解析')),
     PlatformEntry(id: 'bluesky', name: 'Bluesky', subtitle: '图片 · 视频直链解析', icon: Icons.cloud_outlined, accent: AppColors.accent, onTap: () => toast('把 Bluesky 帖子链接粘贴到上方输入框即可解析')),
     PlatformEntry(id: 'direct', name: '直链媒体', subtitle: 'MP4 · GIF · JPG · PNG · WebP', icon: Icons.link, accent: AppColors.primary, onTap: () => toast('把媒体直链粘贴到上方输入框即可解析')),
-    PlatformEntry(id: 'more', name: '更多平台', subtitle: '抖音 · TikTok · B站 · YouTube', icon: Icons.public, accent: AppColors.textMuted, enabled: false),
+    PlatformEntry(id: 'multi', name: '多平台解析', subtitle: '抖音 · TikTok · B站 · YouTube · Vimeo', icon: Icons.public, accent: AppColors.primary, onTap: openMultiPlatform),
+    PlatformEntry(id: 'platfav', name: '平台收藏', subtitle: 'B站收藏夹 / 稍后再看登录同步', icon: Icons.star_outline, accent: AppColors.accent, onTap: openPlatformFav),
   ];
 
   @override
@@ -405,7 +425,11 @@ class _DownloadPageState extends State<DownloadPage> {
         GradientHeader(
           title: '媒体下载器',
           subtitle: '粘贴链接 · 一键解析 · 保存到本地相册',
-          trailing: RoundIconAction(icon: Icons.content_paste, tooltip: '粘贴', onTap: paste),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            RoundIconAction(icon: Icons.public, tooltip: '多平台解析', onTap: openMultiPlatform),
+            const SizedBox(width: 6),
+            RoundIconAction(icon: Icons.content_paste, tooltip: '粘贴', onTap: paste),
+          ]),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -478,6 +502,7 @@ class _DownloadPageState extends State<DownloadPage> {
           )
         else
           ...list.map((i) {
+
             final it = items[i];
             return Padding(
               padding: const EdgeInsets.only(bottom: 10),
