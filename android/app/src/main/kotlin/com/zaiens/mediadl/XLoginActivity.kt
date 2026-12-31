@@ -248,19 +248,26 @@ class XLoginActivity : Activity() {
     private fun injectHideThirdPartyLogin(view: WebView?) {
         val js = """
         (function(){
-          try {
-            var sel = ['iframe[src*="accounts.google.com"]','iframe[src*="gsi"]','[data-testid="google_sign_in_container"]','a[href*="accounts.google.com"]','a[href*="appleid.apple.com"]'];
-            sel.forEach(function(s){ document.querySelectorAll(s).forEach(function(el){ el.style.display='none'; }); });
-            document.querySelectorAll('div,span,a,button').forEach(function(el){
-              if (el.children.length === 0 && el.textContent) {
-                var t = el.textContent.trim();
-                if (t.indexOf('Google') >= 0 || t.indexOf('Apple') >= 0) {
-                  var p = el.closest('div[role="button"],a,button') || el;
-                  if (p.style) p.style.display = 'none';
-                }
+          function hide(){
+            try {
+              var nodes = document.querySelectorAll('div[role="button"],a,button');
+              for (var i=0;i<nodes.length;i++){
+                var el = nodes[i];
+                var t = (el.textContent||'').trim();
+                if (t.indexOf('Google')>=0 || t.indexOf('Apple')>=0) { el.style.display='none'; }
               }
-            });
-          } catch(e) {}
+              var fr = document.querySelectorAll('iframe');
+              for (var j=0;j<fr.length;j++){
+                var src = fr[j].src||'';
+                if (src.indexOf('accounts.google.com')>=0 || src.indexOf('gsi')>=0) { fr[j].style.display='none'; }
+              }
+            } catch(e) {}
+          }
+          hide();
+          setTimeout(hide, 500);
+          setTimeout(hide, 1500);
+          setTimeout(hide, 3000);
+          setTimeout(hide, 6000);
         })();
         """.trimIndent()
         try { view?.evaluateJavascript(js, null) } catch (_: Exception) { }
