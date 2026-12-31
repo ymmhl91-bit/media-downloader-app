@@ -452,7 +452,7 @@ object XWeb {
                     } else {
                         vars.put(missing, true)
                     }
-                    lastErr = "接口参数缺失（HTTP 422），已自动补全参数 "$missing 并重试"
+                    lastErr = "接口参数缺失（HTTP 422），已自动补全参数 $missing 并重试"
                     continue
                 }
                 result["error"] = "接口参数被拒绝（HTTP 422）：${graphqlErrMessage(r.body)}"
