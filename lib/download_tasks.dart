@@ -58,6 +58,7 @@ class DownloadTaskItem {
     DateTime? startedAt,
     this.estimatedSegments = 0,
     this.finishedSegments = 0,
+    this.retry,
   }) : startedAt = startedAt ?? DateTime.now();
 
   final String id;
@@ -77,6 +78,7 @@ class DownloadTaskItem {
   String? error;
   String? uri;
   DateTime? finishedAt;
+  Future<void> Function()? retry;
   final DateTime startedAt;
 
   /// HLS 分片总数（从 stage "分片 i/N" 解析得到，用于估算进度）。
@@ -335,6 +337,7 @@ class DownloadTaskManager extends ChangeNotifier {
   }) async {
     final t = _byId[id];
     if (t == null) return;
+    t.retry = () async { startPlatformTask(title: titleSafe(t), badge: t.badge, pageUrl: pageUrl, url: url, headers: headers, segments: segments, resolveFirst: resolveFirst); };
     try {
       var targetUrl = url;
       var targetHeaders = headers;
@@ -405,6 +408,7 @@ class DownloadTaskManager extends ChangeNotifier {
   Future<void> _runNormalTask(String id, {required String url, required String name}) async {
     final t = _byId[id];
     if (t == null) return;
+    t.retry = () async { startNormalTask(url: url, name: name, title: t.title, badge: t.badge); };
     try {
       t.status = DownloadTaskStatus.downloading;
       t.totalBytes = -1;
@@ -453,6 +457,8 @@ class DownloadTaskManager extends ChangeNotifier {
     return cleaned.length > 200 ? '${cleaned.substring(0, 200)}…' : cleaned;
   }
 }
+
+String titleSafe(DownloadTaskItem t) => t.title.isEmpty ? '任务' : t.title;
 
 /// 便捷入口：确保默认单例已注册原生进度监听。
 void bindDownloadTaskProgress() {

@@ -7,6 +7,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
 import 'platform_service.dart';
+import 'download_tasks.dart';
+import 'download_queue_widget.dart';
 import 'theme.dart';
 import 'ui/app_widgets.dart';
 import 'ui/media_cards.dart';
@@ -63,6 +65,8 @@ class _FavoritesPageState extends State<FavoritesPage> {
   int platPage = 1;
   bool platHasMore = false;
   bool platLoggingIn = false;
+  final Map<String, String> _platRowDownloading = {};
+  final Map<String, String> _platRowStatus = {};
 
   @override
   void initState() {
@@ -240,29 +244,29 @@ class _FavoritesPageState extends State<FavoritesPage> {
     return base;
   }
 
-  Future<void> downloadOne(FavItem it) async {
-    if (it.downloading) return;
-    setState(() {
-      it.downloading = true;
-      it.status = '下载中…';
-    });
-    try {
-      await channel.invokeMethod<Map>('download', {'url': it.url, 'name': fileNameOf(it)});
-      if (!mounted) return;
+  void downloadOne(FavItem it) {
+    final mgr = DownloadTaskManager.instance;
+    mgr.ensureHandler();
+    final id = mgr.startNormalTask(url: it.url, name: fileNameOf(it), title: it.title, badge: 'X 收藏');
+    if (!mounted) return;
+    setState(() { it.downloading = true; it.status = '下载中…'; });
+    toast('已加入下载任务，进度见「已下载」页');
+    late VoidCallback onChange;
+    onChange = () {
+      final t = mgr.getTask(id);
+      if (!mounted || t == null) { mgr.removeListener(onChange); return; }
       setState(() {
-        it.status = '已下载';
-        it.downloading = false;
+        if (t.status.isTerminal) {
+          it.downloading = false;
+          it.status = t.status == DownloadTaskStatus.done ? '已下载' : '下载失败';
+          if (t.status == DownloadTaskStatus.done) widget.onDownloaded?.call();
+        } else if (t.percentText != null && t.status == DownloadTaskStatus.downloading) {
+          it.status = '下载中 ${t.percentText}';
+        }
       });
-      widget.onDownloaded?.call();
-      toast('已保存，可在「已下载」页查看');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        it.status = '下载失败';
-        it.downloading = false;
-      });
-      toast('下载失败：$e');
-    }
+      if (t.status.isTerminal) mgr.removeListener(onChange);
+    };
+    mgr.addListener(onChange);
   }
 
   void previewItem(FavItem it) {
@@ -372,18 +376,33 @@ class _FavoritesPageState extends State<FavoritesPage> {
     await loadPlatList(reset: true);
   }
 
-  Future<void> downloadPlatFav(Map<String, dynamic> it) async {
-    toast('正在解析视频流…');
-    try {
-      final m = await resolvePlatform(it['pageUrl']?.toString() ?? '');
-      if (m.streams.isEmpty) { toast('未解析到可用流'); return; }
-      final pick = m.streams.firstWhere((s) => !s.isVideoOnly, orElse: () => m.streams.first);
-      await downloadPlatformStream(m, pick, platformFileName(m, pick));
-      widget.onDownloaded?.call();
-      toast('已开始下载，完成后在「已下载」查看');
-    } catch (e) {
-      toast('下载失败：$e');
-    }
+  void downloadPlatFav(Map<String, dynamic> it, {String? rowId}) {
+    final mgr = DownloadTaskManager.instance;
+    mgr.ensureHandler();
+    final key = rowId ?? it['pageUrl']?.toString() ?? it['title']?.toString() ?? '';
+    final id = mgr.startPlatformTask(
+      title: it['title']?.toString() ?? 'B站视频',
+      badge: platPid == 'bilibili' ? 'B站' : (platPid == 'douyin' ? '抖音' : 'TikTok'),
+      pageUrl: it['pageUrl']?.toString() ?? '',
+      resolveFirst: true,
+    );
+    if (!mounted) return;
+    setState(() => _platRowDownloading[key] = id);
+    toast('已加入下载任务，进度见「已下载」页');
+    late VoidCallback onChange;
+    onChange = () {
+      final t = mgr.getTask(id);
+      if (!mounted || t == null) { mgr.removeListener(onChange); return; }
+      setState(() {
+        if (t.status.isTerminal) {
+          _platRowDownloading.remove(key);
+          _platRowStatus[key] = t.status == DownloadTaskStatus.done ? '已下载' : '下载失败';
+          if (t.status == DownloadTaskStatus.done) widget.onDownloaded?.call();
+        }
+      });
+      if (t.status.isTerminal) mgr.removeListener(onChange);
+    };
+    mgr.addListener(onChange);
   }
 
   Widget buildPlatformSwitcher() {
@@ -482,8 +501,10 @@ class _FavoritesPageState extends State<FavoritesPage> {
                               typeLabel: '视频',
                               title: it['title']?.toString() ?? '',
                               author: it['author']?.toString(),
+                              status: _platRowDownloading.containsKey(it['pageUrl']?.toString() ?? '') ? '已加入下载' : _platRowStatus[it['pageUrl']?.toString() ?? ''],
+                              downloading: _platRowDownloading.containsKey(it['pageUrl']?.toString() ?? ''),
                               onTap: () => launchUrl(Uri.parse(it['pageUrl']?.toString() ?? ''), mode: LaunchMode.externalApplication),
-                              onDownload: () => downloadPlatFav(it),
+                              onDownload: () => downloadPlatFav(it, rowId: it['pageUrl']?.toString()),
                             ),
                           );
                         },
@@ -684,6 +705,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
         ]),
         const SizedBox(height: 10),
         buildPlatformSwitcher(),
+        const DownloadQueuePanel(compact: true),
         if (platformIndex == 0)
           ..._buildXBody()
         else ...[

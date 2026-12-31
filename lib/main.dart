@@ -9,6 +9,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'favorites_page.dart';
 import 'platform_service.dart';
+import 'download_tasks.dart';
+import 'download_queue_widget.dart';
 import 'theme.dart';
 import 'ui/app_widgets.dart';
 import 'ui/media_cards.dart';
@@ -79,13 +81,19 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    switchMainTab = (i) {
+      if (!mounted) return;
+      setState(() => index = i);
+      if (i == 1) downloadedKey.currentState?.loadFiles();
+    };
+    DownloadTaskManager.instance.ensureHandler();
     WidgetsBinding.instance.addObserver(this);
     SharedPreferences.getInstance().then((prefs) {
       if (mounted) setState(() => floatingNav = prefs.getBool('floating_nav') ?? false);
     });
   }
   @override
-  void dispose() { WidgetsBinding.instance.removeObserver(this); super.dispose(); }
+  void dispose() { switchMainTab = null; WidgetsBinding.instance.removeObserver(this); super.dispose(); }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -137,7 +145,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                 elevation: 0,
                 height: 64,
                 selectedIndex: index,
-                onDestinationSelected: (v) => setState(() => index = v),
+                onDestinationSelected: (v) => switchMainTab?.call(v),
                 destinations: destinations,
               ),
             ),
@@ -145,7 +153,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         ),
       );
     }
-    return NavigationBar(selectedIndex: index, onDestinationSelected: (v) => setState(() => index = v), destinations: destinations);
+    return NavigationBar(selectedIndex: index, onDestinationSelected: (v) => switchMainTab?.call(v), destinations: destinations);
   }
 
   @override
@@ -367,19 +375,33 @@ class _DownloadPageState extends State<DownloadPage> {
   Future<void> downloadOne(int index) async {
     final it = items[index];
     if (it.downloading) return;
-    setState(() { it.downloading = true; it.status = '下载中…'; });
-    try {
-      final res = it.usePlatformDownload
-          ? await channel.invokeMethod<Map>('platformDownload', {'url': it.url, 'name': nameOf(it), 'headers': it.headers ?? <String, String>{}, 'segments': it.segments})
-          : await channel.invokeMethod<Map>('download', {'url': it.url, 'name': nameOf(it)});
-      if (!mounted) return;
-      setState(() { it.status = '已完成'; it.localUri = res?['uri']?.toString(); it.downloading = false; });
-      widget.onPlatformDownloaded?.call();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() { it.status = '下载失败'; it.downloading = false; });
-      toast('下载失败：$e');
-    }
+    final mgr = DownloadTaskManager.instance;
+    mgr.ensureHandler();
+    final id = it.usePlatformDownload
+        ? mgr.startPlatformStreamTask(title: it.title, badge: it.badge ?? it.typeLabel, url: it.url, headers: it.headers ?? const {}, segments: it.segments)
+        : mgr.startNormalTask(url: it.url, name: nameOf(it), title: it.title, badge: it.badge ?? it.typeLabel);
+    late VoidCallback onChange;
+    onChange = () {
+      final t = mgr.getTask(id);
+      if (t == null) { mgr.removeListener(onChange); return; }
+      if (!mounted) { mgr.removeListener(onChange); return; }
+      setState(() {
+        if (t.status.isTerminal) {
+          it.downloading = false;
+          it.status = t.status == DownloadTaskStatus.done ? '已完成' : '下载失败';
+          if (t.uri != null) it.localUri = t.uri;
+        } else {
+          it.downloading = true;
+          it.status = t.percentText != null && t.status == DownloadTaskStatus.downloading ? '下载中 ${t.percentText}' : t.status.label;
+        }
+      });
+      if (t.status.isTerminal) mgr.removeListener(onChange);
+    };
+    mgr.addListener(onChange);
+    it.downloading = true;
+    it.status = '已加入下载';
+    onChange();
+    toast('已加入下载任务，进度见「已下载」页');
   }
 
   Future<void> downloadBatch() async {
@@ -465,6 +487,7 @@ class _DownloadPageState extends State<DownloadPage> {
           ),
         ),
         const SizedBox(height: AppSpacing.lg),
+        const DownloadQueuePanel(compact: true),
         if (items.isNotEmpty) ...[
           SectionHeader(
             title: '解析结果',
@@ -560,9 +583,19 @@ class _DownloadedPageState extends State<DownloadedPage> {
     super.initState();
     SharedPreferences.getInstance().then((p) { if (mounted) setState(() => gridMode = p.getBool('downloaded_grid') ?? false); });
     channel.setMethodCallHandler(_onNativeCall);
+    DownloadTaskManager.instance.ensureHandler();
+    DownloadTaskManager.instance.addListener(_onTasksChanged);
+    DownloadTaskManager.instance.onTaskFinishedCallbacks.add(_onTaskFinished);
     loadFiles();
   }
-  @override void dispose() { channel.setMethodCallHandler(null); super.dispose(); }
+  void _onTasksChanged() { if (mounted) setState(() {}); }
+  void _onTaskFinished(DownloadTaskItem t) { if (mounted) loadFiles(); }
+  @override void dispose() {
+    DownloadTaskManager.instance.removeListener(_onTasksChanged);
+    DownloadTaskManager.instance.onTaskFinishedCallbacks.remove(_onTaskFinished);
+    channel.setMethodCallHandler(null);
+    super.dispose();
+  }
 
   Future<dynamic> _onNativeCall(MethodCall call) async {
     if (call.method == 'onConvertProgress') {
@@ -831,7 +864,8 @@ class _DownloadedPageState extends State<DownloadedPage> {
           TextButton(onPressed: selected.isEmpty ? null : deleteSelected, child: const Text('删除', style: TextStyle(color: AppColors.danger))),
         ])),
       const SizedBox(height: 8),
-      Expanded(child: loading
+      const DownloadQueuePanel(compact: false),
+      Expanded(child: loading && list.isEmpty && !DownloadTaskManager.instance.hasActive
           ? const Center(child: CircularProgressIndicator())
           : list.isEmpty
               ? EmptyStateView(
@@ -951,7 +985,7 @@ class _SettingsPageState extends State<SettingsPage> {
       title: '设置',
       subtitle: '剪贴板 · 代理 · 目录 · 更新',
       gradient: const [Color(0xFF1E3A5F), Color(0xFF141B29)],
-      trailing: const PillTag(label: 'v1.6.3', color: AppColors.accent),
+      trailing: const PillTag(label: 'v1.7.0', color: AppColors.accent),
     ),
     const SizedBox(height: AppSpacing.lg),
     _groupLabel('下载与剪贴板'),
@@ -1037,7 +1071,7 @@ class _SettingsPageState extends State<SettingsPage> {
       child: const ListTile(
         leading: Icon(Icons.info_outline),
         title: Text('关于'),
-        subtitle: Text('媒体下载器 v1.6.3\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
+        subtitle: Text('媒体下载器 v1.7.0\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
       ),
     ),
   ]);
