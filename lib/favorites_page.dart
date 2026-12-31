@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
+import 'theme.dart';
+import 'ui/app_widgets.dart';
+import 'ui/media_cards.dart';
 
 class FavItem {
   FavItem(this.raw);
@@ -186,7 +189,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
         content: const Text('将清除 App 内保存的 X 登录 Cookie，不会影响你其他浏览器里的账号。'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('取消')),
-          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('退出登录', style: TextStyle(color: Colors.redAccent))),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: const Text('退出登录', style: TextStyle(color: AppColors.danger))),
         ],
       ),
     );
@@ -265,146 +268,174 @@ class _FavoritesPageState extends State<FavoritesPage> {
   }
 
   Widget buildSessionCard() {
-    return Card(
-      color: const Color(0xFF151C28),
-      margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.all(10),
-        child: Row(children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: SizedBox(width: 40, height: 40, child: avatarUrl.isEmpty ? const Icon(Icons.person, color: Colors.grey) : ThumbView(url: avatarUrl)),
+    return SurfaceCard(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Row(children: [
+        Container(
+          padding: const EdgeInsets.all(2),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: const LinearGradient(colors: [AppColors.primary, AppColors.accent]),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(displayName.isNotEmpty ? displayName : (screenName.isNotEmpty ? '@$screenName' : 'X 账号'), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
-              Text(screenName.isNotEmpty ? '@$screenName' : '已登录', style: const TextStyle(fontSize: 11, color: Colors.grey), maxLines: 1, overflow: TextOverflow.ellipsis),
-            ]),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(22),
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: avatarUrl.isEmpty
+                  ? Container(color: AppColors.cardHigh, child: const Icon(Icons.person, color: AppColors.textMuted, size: 22))
+                  : ThumbView(url: avatarUrl),
+            ),
           ),
-          TextButton(onPressed: logout, child: const Text('退出登录', style: TextStyle(fontSize: 12, color: Colors.redAccent))),
-        ]),
-      ),
+        ),
+        const SizedBox(width: AppSpacing.md),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(displayName.isNotEmpty ? displayName : (screenName.isNotEmpty ? '@$screenName' : 'X 账号'), maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: AppColors.textPrimary)),
+            const SizedBox(height: 2),
+            Text(screenName.isNotEmpty ? '@$screenName' : '已登录', style: const TextStyle(fontSize: 11, color: AppColors.textSecondary), maxLines: 1, overflow: TextOverflow.ellipsis),
+          ]),
+        ),
+        PillTag(label: 'X 已登录', color: AppColors.success, icon: Icons.verified_user_outlined),
+        const SizedBox(width: 4),
+        RoundIconAction(icon: Icons.logout, tooltip: '退出登录', onTap: logout),
+      ]),
     );
   }
 
   Widget buildLoginPrompt() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          const Icon(Icons.bookmark_outline, size: 64, color: Colors.grey),
-          const SizedBox(height: 14),
-          const Text('登录 X / Twitter 网页版', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          const Text('登录后可在这里查看并下载你账号里收藏的书签与喜欢的媒体。\n账号密码由你本人在网页登录页输入，App 不会代填或保存密码。', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Colors.grey)),
-          if (sessionNote.isNotEmpty && sessionNote != '未登录') Padding(padding: const EdgeInsets.only(top: 8), child: Text(sessionNote, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: Colors.orangeAccent))),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: loggingIn ? null : login,
-            icon: loggingIn ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.login),
-            label: Text(loggingIn ? '正在打开登录页…' : '登录 X 网页版'),
+    return EmptyStateView(
+      icon: Icons.bookmark_outline,
+      title: '登录 X / Twitter 网页版',
+      description: '登录后可在这里查看并下载你账号里收藏的书签与喜欢的媒体。\n账号密码由你本人在网页登录页输入，App 不会代填或保存密码。',
+      action: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (sessionNote.isNotEmpty && sessionNote != '未登录')
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(sessionNote, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: AppColors.warning)),
           ),
-        ]),
-      ),
+        FilledButton.icon(
+          onPressed: loggingIn ? null : login,
+          icon: loggingIn
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+              : const Icon(Icons.login, size: 18),
+          label: Text(loggingIn ? '正在打开登录页…' : '登录 X 网页版'),
+        ),
+      ]),
     );
   }
 
   Widget buildErrorCard() {
-    return Card(
+    return SurfaceCard(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      margin: const EdgeInsets.only(bottom: AppSpacing.sm),
       color: const Color(0xFF2A1B1B),
-      margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [const Icon(Icons.error_outline, color: Colors.orangeAccent, size: 18), const SizedBox(width: 6), const Text('加载收藏失败', style: TextStyle(fontWeight: FontWeight.bold))]),
-          const SizedBox(height: 6),
-          Text(error, style: const TextStyle(fontSize: 12, color: Colors.orangeAccent)),
-          const SizedBox(height: 8),
-          Wrap(spacing: 8, children: [
-            if (needRelogin) FilledButton.icon(onPressed: loggingIn ? null : login, icon: const Icon(Icons.login, size: 16), label: const Text('去网页登录/验证')),
-            OutlinedButton.icon(onPressed: () => load(reset: true), icon: const Icon(Icons.refresh, size: 16), label: const Text('重试')),
-          ]),
+      borderColor: AppColors.danger.withOpacity(0.4),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Row(children: [
+          Icon(Icons.error_outline, color: AppColors.warning, size: 18),
+          SizedBox(width: 6),
+          Text('加载收藏失败', style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
         ]),
-      ),
+        const SizedBox(height: 6),
+        Text(error, style: const TextStyle(fontSize: 12, color: AppColors.warning)),
+        const SizedBox(height: 10),
+        Wrap(spacing: 8, children: [
+          if (needRelogin) FilledButton.icon(onPressed: loggingIn ? null : login, icon: const Icon(Icons.login, size: 16), label: const Text('去网页登录/验证')),
+          OutlinedButton.icon(onPressed: () => load(reset: true), icon: const Icon(Icons.refresh, size: 16), label: const Text('重试')),
+        ]),
+      ]),
     );
   }
 
   Widget buildItemCard(FavItem it) {
-    return Card(
-      color: const Color(0xFF151C28),
-      margin: const EdgeInsets.only(bottom: 10),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: MediaCard(
+        url: it.url,
+        thumb: it.thumb,
+        typeLabel: it.typeLabel,
+        title: it.title,
+        author: it.author,
+        status: it.status != '待下载' ? it.status : null,
+        downloading: it.downloading,
         onTap: () => previewItem(it),
         onLongPress: () => downloadOne(it),
-        child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: SizedBox(
-                width: 76,
-                height: 76,
-                child: Stack(fit: StackFit.expand, children: [
-                  ThumbView(url: it.thumb.isEmpty ? it.url : it.thumb),
-                  if (it.isVideo) const Center(child: Icon(Icons.play_circle_fill, color: Colors.white70, size: 30)),
-                ]),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
-                  Chip(label: Text(it.typeLabel, style: const TextStyle(fontSize: 11)), visualDensity: VisualDensity.compact, padding: EdgeInsets.zero, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap),
-                  if (it.author.isNotEmpty) Padding(padding: const EdgeInsets.only(left: 6), child: Text('@${it.author}', style: const TextStyle(fontSize: 11, color: Colors.grey), maxLines: 1, overflow: TextOverflow.ellipsis)),
-                  const Spacer(),
-                  if (it.status != '待下载') Text(it.status, style: TextStyle(fontSize: 11, color: it.status == '已下载' ? Colors.greenAccent : Colors.orangeAccent)),
-                ]),
-                const SizedBox(height: 2),
-                Text(it.title, maxLines: 3, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)),
-                if (it.downloading) const Padding(padding: EdgeInsets.only(top: 6), child: LinearProgressIndicator()),
-              ]),
-            ),
-            IconButton(
-              tooltip: '下载',
-              onPressed: it.downloading ? null : () => downloadOne(it),
-              icon: Icon(it.status == '已下载' ? Icons.check_circle : Icons.download, color: it.status == '已下载' ? Colors.greenAccent : Colors.lightBlueAccent),
-            ),
-          ]),
-        ),
+        onDownload: it.downloading ? null : () => downloadOne(it),
+        onMenu: () => previewItem(it),
       ),
     );
   }
 
   Widget buildList() {
-    if (loading) return const Center(child: CircularProgressIndicator());
+    if (loading) {
+      return ListView(
+        padding: const EdgeInsets.only(top: 4),
+        children: [
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.md),
+              child: Row(children: [
+                const SkeletonBox(width: 74, height: 74, radius: AppRadius.md),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
+                  SkeletonBox(width: 80, height: 14),
+                  SizedBox(height: 10),
+                  SkeletonBox(height: 12),
+                  SizedBox(height: 8),
+                  SkeletonBox(width: 160, height: 12),
+                ])),
+              ]),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.md),
+              child: Row(children: [
+                const SkeletonBox(width: 74, height: 74, radius: AppRadius.md),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: const [
+                  SkeletonBox(width: 70, height: 14),
+                  SizedBox(height: 10),
+                  SkeletonBox(height: 12),
+                ])),
+              ]),
+            ),
+          ),
+        ],
+      );
+    }
     if (error.isNotEmpty && items.isEmpty) return ListView(padding: const EdgeInsets.only(top: 4), children: [buildErrorCard()]);
     if (items.isEmpty) {
       return RefreshIndicator(
         onRefresh: () => load(reset: true),
-        child: ListView(children: const [
-          SizedBox(height: 120),
-          Center(child: Icon(Icons.inbox_outlined, color: Colors.grey, size: 56)),
-          SizedBox(height: 10),
-          Center(child: Text('这里还没有收藏的媒体', style: TextStyle(color: Colors.grey))),
-          SizedBox(height: 6),
-          Center(child: Text('登录后在 X 里添加书签或点赞，下拉刷新即可看到', style: TextStyle(color: Colors.grey, fontSize: 12))),
-        ]),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: const [
+            SizedBox(height: 60),
+            EmptyStateView(
+              icon: Icons.inbox_outlined,
+              title: '这里还没有收藏的媒体',
+              description: '登录后在 X 里添加书签或点赞，下拉刷新即可看到',
+            ),
+          ],
+        ),
       );
     }
     return RefreshIndicator(
       onRefresh: () => load(reset: true),
       child: ListView.builder(
         controller: scroll,
-        padding: const EdgeInsets.only(bottom: 96),
+        padding: const EdgeInsets.only(bottom: 110),
         itemCount: items.length + 1,
         itemBuilder: (_, i) {
           if (i == items.length) {
             if (loadingMore) return const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
             if (hasMore) return Padding(padding: const EdgeInsets.all(8), child: Center(child: TextButton(onPressed: loadMore, child: const Text('加载更多'))));
-            if (error.isNotEmpty) return Padding(padding: const EdgeInsets.all(8), child: Center(child: Text(error, style: const TextStyle(fontSize: 12, color: Colors.orangeAccent))));
-            return const Padding(padding: EdgeInsets.all(16), child: Center(child: Text('没有更多了', style: TextStyle(fontSize: 12, color: Colors.grey))));
+            if (error.isNotEmpty) return Padding(padding: const EdgeInsets.all(8), child: Center(child: Text(error, style: const TextStyle(fontSize: 12, color: AppColors.warning))));
+            return const Padding(padding: EdgeInsets.all(16), child: Center(child: Text('没有更多了', style: TextStyle(fontSize: 12, color: AppColors.textMuted))));
           }
           return buildItemCard(items[i]);
         },
@@ -418,23 +449,30 @@ class _FavoritesPageState extends State<FavoritesPage> {
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          Expanded(child: Text('收藏', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold))),
-          if (loggedIn) IconButton(tooltip: '刷新', onPressed: () => load(reset: true), icon: const Icon(Icons.refresh)),
+          Expanded(child: Text('收藏', style: Theme.of(context).textTheme.headlineSmall)),
+          if (loggedIn)
+            RoundIconAction(icon: Icons.refresh, tooltip: '刷新', onTap: () => load(reset: true)),
         ]),
+        const SizedBox(height: 10),
         if (loadingSession)
           const Expanded(child: Center(child: CircularProgressIndicator()))
         else if (!loggedIn)
           Expanded(child: buildLoginPrompt())
         else ...[
           buildSessionCard(),
+          const SizedBox(height: 4),
           Row(children: [
-            ChoiceChip(label: const Text('书签'), selected: kind == 'bookmarks', onSelected: (_) => switchKind('bookmarks')),
-            const SizedBox(width: 8),
-            ChoiceChip(label: const Text('喜欢'), selected: kind == 'likes', onSelected: (_) => switchKind('likes')),
-            const Spacer(),
-            Text('${items.length} 个媒体', style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            Expanded(
+              child: SegmentedPills(
+                options: const ['书签', '喜欢'],
+                value: kind == 'likes' ? 1 : 0,
+                onChanged: (i) => switchKind(i == 1 ? 'likes' : 'bookmarks'),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            PillTag(label: '${items.length} 个媒体', color: AppColors.accent),
           ]),
-          const SizedBox(height: 8),
+          const SizedBox(height: 10),
           Expanded(child: buildList()),
         ],
       ]),
