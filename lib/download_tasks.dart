@@ -62,7 +62,7 @@ class DownloadTaskItem {
   }) : startedAt = startedAt ?? DateTime.now();
 
   final String id;
-  final String title;
+  String title;
   final String badge;
   DownloadTaskStatus status;
 
