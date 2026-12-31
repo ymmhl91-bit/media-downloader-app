@@ -351,6 +351,12 @@ class _DownloadPageState extends State<DownloadPage> {
   }
 
   String nameOf(MediaItem it) {
+    if (it.usePlatformDownload) {
+      final tag = it.badge != null ? it.badge!.replaceAll(RegExp(r'[^a-zA-Z0-9一-龥]+'), '_') : 'video';
+      final ts = DateTime.now().millisecondsSinceEpoch % 1000000;
+      final ext = it.url.contains('m3u8') ? 'ts' : 'mp4';
+      return '${tag}_${ts}.$ext';
+    }
     final clean = it.url.split('?').first;
     var fn = clean.split('/').last;
     if (it.url.contains('m3u8')) fn = '$fn.ts';
@@ -946,7 +952,7 @@ class _SettingsPageState extends State<SettingsPage> {
       title: '设置',
       subtitle: '剪贴板 · 代理 · 目录 · 更新',
       gradient: const [Color(0xFF1E3A5F), Color(0xFF141B29)],
-      trailing: const PillTag(label: 'v1.5.4', color: AppColors.accent),
+      trailing: const PillTag(label: 'v1.6.2', color: AppColors.accent),
     ),
     const SizedBox(height: AppSpacing.lg),
     _groupLabel('下载与剪贴板'),
@@ -1032,7 +1038,7 @@ class _SettingsPageState extends State<SettingsPage> {
       child: const ListTile(
         leading: Icon(Icons.info_outline),
         title: Text('关于'),
-        subtitle: Text('媒体下载器 v1.5.4\nFlutter UI + Kotlin 原生桥接'),
+        subtitle: Text('媒体下载器 v1.6.2\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
       ),
     ),
   ]);
