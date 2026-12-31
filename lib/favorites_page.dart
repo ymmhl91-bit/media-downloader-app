@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'main.dart';
+import 'platform_service.dart';
 import 'theme.dart';
 import 'ui/app_widgets.dart';
 import 'ui/media_cards.dart';
@@ -47,12 +48,34 @@ class _FavoritesPageState extends State<FavoritesPage> {
   bool hasMore = false;
   bool loggingIn = false;
 
+  // 顶部平台切换：0=X, 1=Bilibili, 2=抖音, 3=TikTok
+  int platformIndex = 0;
+  static const platformLabels = ['X', 'B站', '抖音', 'TikTok'];
+  static const platformIds = ['x', 'bilibili', 'douyin', 'tiktok'];
+  Map platSession = {};
+  bool platLoadingSession = false;
+  bool platLoadingList = false;
+  String platKind = 'fav';
+  List<Map<String, dynamic>> platItems = [];
+  List<Map<String, dynamic>> platFolders = [];
+  String platFolderId = '';
+  String platNote = '';
+  int platPage = 1;
+  bool platHasMore = false;
+  bool platLoggingIn = false;
+
   @override
   void initState() {
     super.initState();
     scroll.addListener(() {
-      if (!loading && !loadingMore && hasMore && scroll.position.pixels > scroll.position.maxScrollExtent - 400) {
-        loadMore();
+      if (platformIndex == 0) {
+        if (!loading && !loadingMore && hasMore && scroll.position.pixels > scroll.position.maxScrollExtent - 400) {
+          loadMore();
+        }
+      } else {
+        if (platformIndex == 1 && !platLoadingList && platHasMore && platKind != 'folders' && scroll.position.pixels > scroll.position.maxScrollExtent - 400) {
+          loadPlatList();
+        }
       }
     });
     refreshAll();
@@ -267,6 +290,209 @@ class _FavoritesPageState extends State<FavoritesPage> {
     );
   }
 
+  String get platPid => platformIds[platformIndex];
+
+  Future<void> switchPlatform(int idx) async {
+    if (platformIndex == idx) return;
+    setState(() => platformIndex = idx);
+    if (idx != 0) {
+      await refreshPlat();
+    }
+  }
+
+  Future<void> refreshPlat() async {
+    final pid = platPid;
+    if (mounted) setState(() { platLoadingSession = true; platNote = ''; });
+    final s = await platformSession(pid);
+    if (!mounted || platPid != pid) return;
+    setState(() { platSession = s; platLoadingSession = false; platNote = s['note']?.toString() ?? ''; });
+    if (s['loggedIn'] == true) {
+      if (pid == 'bilibili') await loadPlatFolders();
+      await loadPlatList(reset: true);
+    } else {
+      if (mounted) setState(() { platItems = []; platFolders = []; });
+    }
+  }
+
+  Future<void> loadPlatFolders() async {
+    final pid = platPid;
+    final res = await platformFavList(pid, kind: 'folders');
+    if (!mounted || platPid != pid) return;
+    final f = (res['folders'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    setState(() {
+      platFolders = f;
+      if (platFolderId.isEmpty && f.isNotEmpty) platFolderId = f.first['id']?.toString() ?? '';
+    });
+  }
+
+  Future<void> loadPlatList({bool reset = false}) async {
+    if (platLoadingList) return;
+    final pid = platPid;
+    if (mounted) {
+      setState(() {
+        platLoadingList = true;
+        if (reset) { platItems = []; platPage = 1; platNote = ''; }
+      });
+    }
+    final res = await platformFavList(pid, kind: platKind, folderId: platKind == 'fav' ? platFolderId : '', page: reset ? 1 : platPage);
+    if (!mounted || platPid != pid) return;
+    final list = (res['items'] as List? ?? []).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    setState(() {
+      platItems.addAll(list);
+      platHasMore = res['hasMore'] == true;
+      platPage = (res['page'] as num?)?.toInt() ?? (platPage + 1);
+      if ((res['note']?.toString() ?? '').isNotEmpty) platNote = res['note'].toString();
+      platLoadingList = false;
+    });
+  }
+
+  Future<void> loginPlat() async {
+    if (platLoggingIn) return;
+    setState(() => platLoggingIn = true);
+    try {
+      await platformLogin(platPid);
+    } catch (e) {
+      toast('打开登录页失败：$e');
+    }
+    if (!mounted) return;
+    setState(() => platLoggingIn = false);
+    await refreshPlat();
+  }
+
+  Future<void> logoutPlat() async {
+    await platformLogout(platPid);
+    if (!mounted) return;
+    setState(() { platSession = {'loggedIn': false}; platItems = []; platFolders = []; platNote = ''; });
+    toast('已退出登录');
+  }
+
+  Future<void> switchPlatKind(String k) async {
+    if (platKind == k) return;
+    setState(() => platKind = k);
+    await loadPlatList(reset: true);
+  }
+
+  Future<void> downloadPlatFav(Map<String, dynamic> it) async {
+    toast('正在解析视频流…');
+    try {
+      final m = await resolvePlatform(it['pageUrl']?.toString() ?? '');
+      if (m.streams.isEmpty) { toast('未解析到可用流'); return; }
+      final pick = m.streams.firstWhere((s) => !s.isVideoOnly, orElse: () => m.streams.first);
+      await downloadPlatformStream(m, pick, platformFileName(m, pick));
+      widget.onDownloaded?.call();
+      toast('已开始下载，完成后在「已下载」查看');
+    } catch (e) {
+      toast('下载失败：$e');
+    }
+  }
+
+  Widget buildPlatformSwitcher() {
+    return SurfaceCard(
+      padding: const EdgeInsets.all(AppSpacing.sm),
+      margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: SegmentedPills(
+        options: platformLabels,
+        value: platformIndex,
+        onChanged: switchPlatform,
+      ),
+    );
+  }
+
+  Widget buildPlatSessionCard() {
+    final pname = platformIndex == 1 ? 'B站' : (platformIndex == 2 ? '抖音' : 'TikTok');
+    final name = platSession['name']?.toString() ?? '';
+    final avatar = platSession['avatarUrl']?.toString() ?? '';
+    final isLogged = platSession['loggedIn'] == true;
+    return SurfaceCard(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      margin: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Row(children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(22),
+          child: SizedBox(
+            width: 44, height: 44,
+            child: avatar.isNotEmpty
+                ? ThumbView(url: avatar)
+                : Container(color: AppColors.cardHigh, child: const Icon(Icons.person, color: AppColors.textMuted, size: 22)),
+          ),
+        ),
+        const SizedBox(width: AppSpacing.md),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(isLogged ? (name.isNotEmpty ? name : pname) : '未登录 $pname', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: AppColors.textPrimary)),
+          const SizedBox(height: 2),
+          Text(platNote.isNotEmpty ? platNote : pname, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: isLogged ? AppColors.success : AppColors.textSecondary)),
+        ])),
+        if (isLogged)
+          RoundIconAction(icon: Icons.logout, tooltip: '退出登录', onTap: logoutPlat)
+        else
+          FilledButton.icon(
+            onPressed: platLoggingIn ? null : loginPlat,
+            icon: const Icon(Icons.login, size: 16),
+            label: Text(platLoggingIn ? '打开中' : '登录'),
+          ),
+      ]),
+    );
+  }
+
+  Widget buildPlatList() {
+    if (platPid != 'bilibili') {
+      return ListView(
+        children: [
+          EmptyStateView(
+            icon: Icons.favorite_border,
+            title: '收藏列表暂不支持',
+            description: '登录后可保持网页会话，但 ${platPid == 'douyin' ? '抖音' : 'TikTok'} 网页收藏接口受平台签名限制暂不支持直接拉取列表。如需下载视频，请直接复制链接到「下载」页粘贴解析。',
+          ),
+        ],
+      );
+    }
+    return Column(children: [
+      SegmentedPills(options: const ['收藏夹', '稍后再看'], value: platKind == 'toview' ? 1 : 0, onChanged: (i) => switchPlatKind(i == 1 ? 'toview' : 'fav')),
+      if (platKind == 'fav' && platFolders.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: AppSpacing.sm),
+          child: Wrap(spacing: 6, runSpacing: 4, children: platFolders.map((f) => ChoiceChip(
+            label: Text('${f['title']}', style: const TextStyle(fontSize: 11)),
+            selected: platFolderId == f['id']?.toString(),
+            onSelected: (_) { setState(() { platFolderId = f['id']?.toString() ?? ''; }); loadPlatList(reset: true); },
+          )).toList()),
+        ),
+      const SizedBox(height: AppSpacing.sm),
+      Expanded(
+        child: platLoadingList && platItems.isEmpty
+            ? const Center(child: CircularProgressIndicator())
+            : RefreshIndicator(
+                onRefresh: () async { await loadPlatFolders(); await loadPlatList(reset: true); },
+                child: platItems.isEmpty
+                    ? ListView(children: [Padding(padding: const EdgeInsets.all(24), child: Text(platNote.isNotEmpty ? platNote : '暂无收藏内容（可登录后在 B站 添加收藏）', textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)))])
+                    : ListView.builder(
+                        controller: scroll,
+                        itemCount: platItems.length + 1,
+                        itemBuilder: (_, i) {
+                          if (i == platItems.length) {
+                            if (platLoadingList) return const Padding(padding: EdgeInsets.all(12), child: Center(child: CircularProgressIndicator(strokeWidth: 2)));
+                            return platHasMore ? Center(child: TextButton(onPressed: loadPlatList, child: const Text('加载更多'))) : const Padding(padding: EdgeInsets.all(12), child: Center(child: Text('没有更多了', style: TextStyle(fontSize: 11, color: AppColors.textMuted))));
+                          }
+                          final it = platItems[i];
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: MediaCard(
+                              url: it['pageUrl']?.toString() ?? '',
+                              thumb: it['cover']?.toString() ?? '',
+                              typeLabel: '视频',
+                              title: it['title']?.toString() ?? '',
+                              author: it['author']?.toString(),
+                              onTap: () => launchUrl(Uri.parse(it['pageUrl']?.toString() ?? ''), mode: LaunchMode.externalApplication),
+                              onDownload: () => downloadPlatFav(it),
+                            ),
+                          );
+                        },
+                      ),
+              ),
+      ),
+    ]);
+  }
+
   Widget buildSessionCard() {
     return SurfaceCard(
       padding: const EdgeInsets.all(AppSpacing.md),
@@ -450,33 +676,53 @@ class _FavoritesPageState extends State<FavoritesPage> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           Expanded(child: Text('收藏', style: Theme.of(context).textTheme.headlineSmall)),
-          if (loggedIn)
-            RoundIconAction(icon: Icons.refresh, tooltip: '刷新', onTap: () => load(reset: true)),
+          RoundIconAction(
+            icon: Icons.refresh,
+            tooltip: '刷新',
+            onTap: () => platformIndex == 0 ? load(reset: true) : refreshPlat(),
+          ),
         ]),
         const SizedBox(height: 10),
-        if (loadingSession)
-          const Expanded(child: Center(child: CircularProgressIndicator()))
-        else if (!loggedIn)
-          Expanded(child: buildLoginPrompt())
+        buildPlatformSwitcher(),
+        if (platformIndex == 0)
+          ..._buildXBody()
         else ...[
-          buildSessionCard(),
-          const SizedBox(height: 4),
-          Row(children: [
-            Expanded(
-              child: SegmentedPills(
-                options: const ['书签', '喜欢'],
-                value: kind == 'likes' ? 1 : 0,
-                onChanged: (i) => switchKind(i == 1 ? 'likes' : 'bookmarks'),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            PillTag(label: '${items.length} 个媒体', color: AppColors.accent),
-          ]),
-          const SizedBox(height: 10),
-          Expanded(child: buildList()),
+          if (platLoadingSession)
+            const Expanded(child: Center(child: CircularProgressIndicator()))
+          else ...[
+            buildPlatSessionCard(),
+            const SizedBox(height: 4),
+            Expanded(child: buildPlatList()),
+          ],
         ],
       ]),
     );
+  }
+
+  List<Widget> _buildXBody() {
+    if (loadingSession) {
+      return [const Expanded(child: Center(child: CircularProgressIndicator()))];
+    }
+    if (!loggedIn) {
+      return [Expanded(child: buildLoginPrompt())];
+    }
+    return [
+      buildSessionCard(),
+      const SizedBox(height: 4),
+      Row(children: [
+        Expanded(
+          child: SegmentedPills(
+            options: const ['书签', '喜欢'],
+            value: kind == 'likes' ? 1 : 0,
+            onChanged: (i) => switchKind(i == 1 ? 'likes' : 'bookmarks'),
+          ),
+        ),
+        const SizedBox(width: AppSpacing.sm),
+        PillTag(label: '${items.length} 个媒体', color: AppColors.accent),
+      ]),
+      const SizedBox(height: 10),
+      Expanded(child: buildList()),
+    ];
   }
 }
 

@@ -8,12 +8,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'favorites_page.dart';
-import 'platform_page.dart';
 import 'platform_service.dart';
 import 'theme.dart';
 import 'ui/app_widgets.dart';
 import 'ui/media_cards.dart';
-import 'ui/platform_grid.dart';
 
 void main() => runApp(const MediaDownloaderApp());
 
@@ -27,11 +25,15 @@ Future<Uint8List> nativeGetBytes(String url) async {
 }
 
 class MediaItem {
-  MediaItem({required this.url, required this.type, required this.thumb, required this.title});
+  MediaItem({required this.url, required this.type, required this.thumb, required this.title, this.badge, this.headers, this.segments = const [], this.usePlatformDownload = false});
   final String url;
   final String type; // image, gif, video
   final String thumb;
   final String title;
+  final String? badge;
+  final Map<String, String>? headers;
+  final List<String> segments;
+  final bool usePlatformDownload;
   String status = '待下载';
   String? localUri;
   bool downloading = false;
@@ -177,9 +179,6 @@ List<String> extractUrls(String text) {
 
 Future<List<MediaItem>> parseMediaUrl(String url) async {
   final out = <MediaItem>[];
-  if (isPlatformUrl(url)) {
-    throw Exception('请点下方「多平台解析」入口解析该链接');
-  }
   final tw = RegExp(r'(?:twitter\.com|x\.com)/([^/]+)/status/(\d+)').firstMatch(url);
   if (tw != null) {
     final user = tw.group(1), id = tw.group(2);
@@ -315,27 +314,39 @@ class _DownloadPageState extends State<DownloadPage> {
   Future<void> parseUrls() async {
     final urls = recognized;
     if (urls.isEmpty) { toast('请先输入链接'); return; }
-    final platUrls = urls.where((u) => isPlatformUrl(u)).toList();
-    if (platUrls.isNotEmpty) {
-      Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlatformPage(initialText: platUrls.first, onDownloaded: () => widget.onPlatformDownloaded?.call())));
-      return;
-    }
     if (busy) return;
     setState(() { busy = true; items.clear(); selected.clear(); manage = false; logText = '正在解析 ${urls.length} 个链接…'; });
     final result = <MediaItem>[];
     final errs = <String>[];
     await Future.wait(urls.map((u) async {
-      try { result.addAll(await parseMediaUrl(u)); }
-      catch (e) { errs.add('$u：$e'); }
+      try {
+        if (isPlatformUrl(u)) {
+          final m = await resolvePlatform(u);
+          for (final st in m.streams) {
+            result.add(MediaItem(
+              url: st.url,
+              type: 'video',
+              thumb: m.cover,
+              title: '${m.title}（${m.author}）',
+              badge: st.label,
+              headers: st.headers,
+              segments: st.segments,
+              usePlatformDownload: true,
+            ));
+          }
+          if (m.streams.isEmpty) errs.add('${m.platformName}：未解析到可用视频流（${m.note}）');
+        } else {
+          result.addAll(await parseMediaUrl(u));
+        }
+      } catch (e) { errs.add('$u：$e'); }
     }));
-    // 去重 URL
     final seen = <String>{};
     final unique = result.where((e) => seen.add(e.url)).toList();
     if (!mounted) return;
     setState(() {
       items.addAll(unique);
       busy = false;
-      logText = errs.isEmpty ? '解析完成：${unique.length} 个媒体' : '${errs.length} 条失败：${errs.first}';
+      logText = errs.isEmpty ? '解析完成：${unique.length} 个媒体' : '${unique.isNotEmpty ? '部分成功，' : ''}${errs.length} 条失败：${errs.first}';
     });
   }
 
@@ -352,9 +363,12 @@ class _DownloadPageState extends State<DownloadPage> {
     if (it.downloading) return;
     setState(() { it.downloading = true; it.status = '下载中…'; });
     try {
-      final res = await channel.invokeMethod<Map>('download', {'url': it.url, 'name': nameOf(it)});
+      final res = it.usePlatformDownload
+          ? await channel.invokeMethod<Map>('platformDownload', {'url': it.url, 'name': nameOf(it), 'headers': it.headers ?? <String, String>{}, 'segments': it.segments})
+          : await channel.invokeMethod<Map>('download', {'url': it.url, 'name': nameOf(it)});
       if (!mounted) return;
       setState(() { it.status = '已完成'; it.localUri = res?['uri']?.toString(); it.downloading = false; });
+      widget.onPlatformDownloaded?.call();
     } catch (e) {
       if (!mounted) return;
       setState(() { it.status = '下载失败'; it.downloading = false; });
@@ -400,22 +414,6 @@ class _DownloadPageState extends State<DownloadPage> {
     });
   }
 
-  void openMultiPlatform() {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => PlatformPage(initialText: controller.text, onDownloaded: () => widget.onPlatformDownloaded?.call())));
-  }
-
-  void openPlatformFav() {
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PlatformFavPage()));
-  }
-
-  List<PlatformEntry> get platformEntries => [
-    PlatformEntry(id: 'x', name: 'X / Twitter', subtitle: '推文图片 · 视频 · GIF', icon: Icons.close, accent: const Color(0xFFE7E9EA), onTap: () => toast('把 X 推文链接粘贴到上方输入框即可解析')),
-    PlatformEntry(id: 'bluesky', name: 'Bluesky', subtitle: '图片 · 视频直链解析', icon: Icons.cloud_outlined, accent: AppColors.accent, onTap: () => toast('把 Bluesky 帖子链接粘贴到上方输入框即可解析')),
-    PlatformEntry(id: 'direct', name: '直链媒体', subtitle: 'MP4 · GIF · JPG · PNG · WebP', icon: Icons.link, accent: AppColors.primary, onTap: () => toast('把媒体直链粘贴到上方输入框即可解析')),
-    PlatformEntry(id: 'multi', name: '多平台解析', subtitle: '抖音 · TikTok · B站 · YouTube · Vimeo', icon: Icons.public, accent: AppColors.primary, onTap: openMultiPlatform),
-    PlatformEntry(id: 'platfav', name: '平台收藏', subtitle: 'B站收藏夹 / 稍后再看登录同步', icon: Icons.star_outline, accent: AppColors.accent, onTap: openPlatformFav),
-  ];
-
   @override
   Widget build(BuildContext context) {
     final list = List.generate(items.length, (i) => i);
@@ -425,18 +423,14 @@ class _DownloadPageState extends State<DownloadPage> {
         GradientHeader(
           title: '媒体下载器',
           subtitle: '粘贴链接 · 一键解析 · 保存到本地相册',
-          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-            RoundIconAction(icon: Icons.public, tooltip: '多平台解析', onTap: openMultiPlatform),
-            const SizedBox(width: 6),
-            RoundIconAction(icon: Icons.content_paste, tooltip: '粘贴', onTap: paste),
-          ]),
+          trailing: RoundIconAction(icon: Icons.content_paste, tooltip: '粘贴', onTap: paste),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               AppSearchField(
                 controller: controller,
                 label: '粘贴媒体链接',
-                hint: '支持 Twitter/X、Bluesky、图片/GIF 直链，可多行粘贴',
+                hint: '支持抖音 / TikTok / B站 / YouTube / Vimeo / X / Bluesky / 直链，直接粘贴链接或分享文案自动识别',
                 trailingIcon: Icons.link,
                 onChanged: (_) => setState(() {}),
               ),
@@ -466,17 +460,6 @@ class _DownloadPageState extends State<DownloadPage> {
           ),
         ),
         const SizedBox(height: AppSpacing.lg),
-        SurfaceCard(
-          padding: const EdgeInsets.all(AppSpacing.md),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SectionHeader(title: '支持平台'),
-              PlatformGrid(entries: platformEntries),
-            ],
-          ),
-        ),
-        const SizedBox(height: AppSpacing.lg),
         if (items.isNotEmpty) ...[
           SectionHeader(
             title: '解析结果',
@@ -497,7 +480,7 @@ class _DownloadPageState extends State<DownloadPage> {
             child: EmptyStateView(
               icon: Icons.perm_media_outlined,
               title: '还没有解析结果',
-              description: '在上方粘贴链接后点击「解析链接」，媒体预览卡片会显示在这里',
+              description: '支持抖音、TikTok、B站、YouTube、Vimeo、X/Twitter 及图片视频直链，粘贴后自动识别',
             ),
           )
         else
@@ -517,7 +500,7 @@ class _DownloadPageState extends State<DownloadPage> {
                     child: MediaCard(
                       url: it.url,
                       thumb: it.thumb,
-                      typeLabel: it.typeLabel,
+                      typeLabel: it.badge ?? it.typeLabel,
                       title: it.title,
                       status: it.status,
                       downloading: it.downloading,
