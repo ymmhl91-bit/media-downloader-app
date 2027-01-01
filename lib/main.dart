@@ -72,7 +72,7 @@ class HomeShell extends StatefulWidget {
 }
 class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int index = 0;
-  bool floatingNav = false;
+  bool floatingNav = true;
   final downloadKey = GlobalKey<_DownloadPageState>();
   final downloadedKey = GlobalKey<_DownloadedPageState>();
   final favoritesKey = GlobalKey();
@@ -89,7 +89,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     DownloadTaskManager.instance.ensureHandler();
     WidgetsBinding.instance.addObserver(this);
     SharedPreferences.getInstance().then((prefs) {
-      if (mounted) setState(() => floatingNav = prefs.getBool('floating_nav') ?? false);
+      if (mounted) setState(() => floatingNav = prefs.getBool('floating_nav') ?? true);
     });
   }
   @override
@@ -123,37 +123,71 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   }
 
   Widget buildBar() {
-    final destinations = [
-      NavigationDestination(icon: Icon(Icons.download_outlined), selectedIcon: Icon(Icons.download), label: '下载'),
-      NavigationDestination(icon: Icon(Icons.folder_outlined), selectedIcon: Icon(Icons.folder), label: '已下载'),
-      NavigationDestination(icon: Icon(Icons.bookmark_outline), selectedIcon: Icon(Icons.bookmark), label: '收藏'),
-      NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: '设置'),
+    final items = [
+      ('下载', Icons.download_outlined, Icons.download_rounded),
+      ('已下载', Icons.folder_outlined, Icons.folder_rounded),
+      ('收藏', Icons.bookmark_outline, Icons.bookmark_rounded),
+      ('设置', Icons.settings_outlined, Icons.settings_rounded),
     ];
-    if (floatingNav) {
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-          child: Material(
-            elevation: 20,
-            shadowColor: Colors.black.withOpacity(0.45),
-            color: AppColors.bgElevated,
-            borderRadius: BorderRadius.circular(AppRadius.xl),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppRadius.xl),
-              child: NavigationBar(
-                backgroundColor: AppColors.bgElevated,
-                elevation: 0,
-                height: 64,
-                selectedIndex: index,
-                onDestinationSelected: (v) => switchMainTab?.call(v),
-                destinations: destinations,
-              ),
-            ),
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 0, 18, 14),
+        child: Container(
+          height: 74,
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: const Color(0xE6141618),
+            borderRadius: BorderRadius.circular(40),
+            border: Border.all(color: Colors.white.withOpacity(0.06), width: 1),
+            boxShadow: [
+              BoxShadow(color: Colors.black.withOpacity(0.42), blurRadius: 24, offset: const Offset(0, 8)),
+            ],
+          ),
+          child: Row(
+            children: List.generate(items.length, (i) {
+              final selected = i == index;
+              return Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => switchMainTab?.call(i),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    decoration: BoxDecoration(
+                      color: selected ? const Color(0xFFE6EDF3) : Colors.transparent,
+                      borderRadius: BorderRadius.circular(32),
+                    ),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          selected ? items[i].$3 : items[i].$2,
+                          size: 23,
+                          color: selected ? const Color(0xFF4E7E8C) : Colors.white.withOpacity(0.92),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          items[i].$1,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                            color: selected ? const Color(0xFF4E7E8C) : Colors.white.withOpacity(0.92),
+                            height: 1.1,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
           ),
         ),
-      );
-    }
-    return NavigationBar(selectedIndex: index, onDestinationSelected: (v) => switchMainTab?.call(v), destinations: destinations);
+      ),
+    );
   }
 
   @override
@@ -169,7 +203,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
       ),
     ];
     return Scaffold(
-      extendBody: floatingNav,
+      extendBody: true,
       body: SafeArea(child: IndexedStack(index: index, children: pages)),
       bottomNavigationBar: buildBar(),
     );
@@ -985,7 +1019,7 @@ class _SettingsPageState extends State<SettingsPage> {
       title: '设置',
       subtitle: '剪贴板 · 代理 · 目录 · 更新',
       gradient: const [Color(0xFF1E3A5F), Color(0xFF141B29)],
-      trailing: const PillTag(label: 'v1.7.1', color: AppColors.accent),
+      trailing: const PillTag(label: 'v1.7.2', color: AppColors.accent),
     ),
     const SizedBox(height: AppSpacing.lg),
     _groupLabel('下载与剪贴板'),
@@ -1071,7 +1105,7 @@ class _SettingsPageState extends State<SettingsPage> {
       child: const ListTile(
         leading: Icon(Icons.info_outline),
         title: Text('关于'),
-        subtitle: Text('媒体下载器 v1.7.1\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
+        subtitle: Text('媒体下载器 v1.7.2\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
       ),
     ),
   ]);
