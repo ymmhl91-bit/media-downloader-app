@@ -137,9 +137,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           height: 74,
           padding: const EdgeInsets.all(6),
           decoration: BoxDecoration(
-            color: const Color(0xE6141618),
+            color: const Color(0xF22B3038),
             borderRadius: BorderRadius.circular(40),
-            border: Border.all(color: Colors.white.withOpacity(0.06), width: 1),
+            border: Border.all(color: Colors.white.withOpacity(0.09), width: 1),
             boxShadow: [
               BoxShadow(color: Colors.black.withOpacity(0.42), blurRadius: 24, offset: const Offset(0, 8)),
             ],
@@ -155,7 +155,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                     duration: const Duration(milliseconds: 220),
                     curve: Curves.easeOutCubic,
                     decoration: BoxDecoration(
-                      color: selected ? const Color(0xFFE6EDF3) : Colors.transparent,
+                      color: selected ? const Color(0xFF434C5B) : Colors.transparent,
                       borderRadius: BorderRadius.circular(32),
                     ),
                     child: Column(
@@ -164,7 +164,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                         Icon(
                           selected ? items[i].$3 : items[i].$2,
                           size: 23,
-                          color: selected ? const Color(0xFF4E7E8C) : Colors.white.withOpacity(0.92),
+                          color: selected ? const Color(0xFFBFE3EE) : Colors.white.withOpacity(0.85),
                         ),
                         const SizedBox(height: 3),
                         Text(
@@ -174,7 +174,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                            color: selected ? const Color(0xFF4E7E8C) : Colors.white.withOpacity(0.92),
+                            color: selected ? const Color(0xFFBFE3EE) : Colors.white.withOpacity(0.85),
                             height: 1.1,
                           ),
                         ),
@@ -1019,7 +1019,7 @@ class _SettingsPageState extends State<SettingsPage> {
       title: '设置',
       subtitle: '剪贴板 · 代理 · 目录 · 更新',
       gradient: const [Color(0xFF1E3A5F), Color(0xFF141B29)],
-      trailing: const PillTag(label: 'v1.7.2', color: AppColors.accent),
+      trailing: const PillTag(label: 'v1.7.3', color: AppColors.accent),
     ),
     const SizedBox(height: AppSpacing.lg),
     _groupLabel('下载与剪贴板'),
@@ -1105,7 +1105,7 @@ class _SettingsPageState extends State<SettingsPage> {
       child: const ListTile(
         leading: Icon(Icons.info_outline),
         title: Text('关于'),
-        subtitle: Text('媒体下载器 v1.7.2\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
+        subtitle: Text('媒体下载器 v1.7.3\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
       ),
     ),
   ]);
