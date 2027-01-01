@@ -491,7 +491,6 @@ class _DownloadPageState extends State<DownloadPage> {
             children: [
               AppSearchField(
                 controller: controller,
-                label: '支持抖音/TikTok/B站/YouTube/X等',
                 hint: '支持抖音 / TikTok / B站 / YouTube / Vimeo / X / Bluesky / 直链，直接粘贴链接或分享文案自动识别',
                 onChanged: (_) => setState(() {}),
               ),
@@ -1019,7 +1018,7 @@ class _SettingsPageState extends State<SettingsPage> {
       title: '设置',
       subtitle: '剪贴板 · 代理 · 目录 · 更新',
       gradient: const [Color(0xFF1E3A5F), Color(0xFF141B29)],
-      trailing: const PillTag(label: 'v1.7.3', color: AppColors.accent),
+      trailing: const PillTag(label: 'v1.7.4', color: AppColors.accent),
     ),
     const SizedBox(height: AppSpacing.lg),
     _groupLabel('下载与剪贴板'),
@@ -1105,7 +1104,7 @@ class _SettingsPageState extends State<SettingsPage> {
       child: const ListTile(
         leading: Icon(Icons.info_outline),
         title: Text('关于'),
-        subtitle: Text('媒体下载器 v1.7.3\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
+        subtitle: Text('媒体下载器 v1.7.4\n多平台解析 · 收藏同步 · Kotlin 原生桥接'),
       ),
     ),
   ]);
